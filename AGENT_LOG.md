@@ -59,10 +59,20 @@
 - Human intervention: user selected subagent-driven execution and later asked
   for status; no API key or remote deployment was supplied.
 - Review outcome: focused Task 9 review found and led to the loopback peer and
-  Referer fixes in `c24f61e`. A cold-start SPEC/PLAN-only review could not
-  return through the available subagent channel and is recorded as unavailable,
-  not fabricated.
+  Referer fixes in `c24f61e`. The first cold-start attempt did not return and
+  no result was fabricated; a later isolated SPEC/PLAN-only review completed
+  and is recorded below.
 - Environment limits: Docker is not installed, so image and container smoke
   checks remain unavailable; GitLab and public URL checks were not exercised.
 - Lesson: Windows SQLite connections must be closed explicitly when demos use
   temporary directories; the repository connection context now owns closure.
+
+## 2026-08-14 - Cold-start specification review and reflection
+
+- Task: complete the required SPEC/PLAN-only cold-start gate and document the engineering reflection.
+- Skills: `using-superpowers`, `receiving-code-review`, `writing-plans`, `brainstorming`, and `verification-before-completion`.
+- Review method: a fresh isolated task (`01a000d7-d97c-7e60-bbdd-44c611cc17dd`) read only `SPEC.md` and `PLAN.md`; no implementation, tests, README, history, commands, or file edits were allowed.
+- Result: the reviewer returned 14 confirmed gaps: pytest trust boundary, stale test evidence, public deployment isolation, hard limits, configuration safety envelope, approval CAS/preimages, database/filesystem atomicity, single-active-task atomicity, symlink revalidation, feedback-dependent actions, history/external acceptance coverage, error/timestamp semantics, credential precedence, and plan-status ambiguity.
+- Documentation changes: recorded the exact findings and dispositions in `SPEC_PROCESS.md`; amended `SPEC.md` and `PLAN.md`; added Task 13 for implementation and external release remediation; added `REFLECTION.md`.
+- Human intervention: user supplied the final delivery checklist and requested the reflection questions; the public URL and GitLab pass remain unverified external requirements.
+- Lesson: a cold-start reviewer is most useful before implementation. Documentation amendments define the next engineering work but do not by themselves prove the newly specified behavior.

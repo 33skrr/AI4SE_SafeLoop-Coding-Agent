@@ -33,11 +33,17 @@ pytest feedback, the action timeline, guardrail decision, and final summary.
 Desktop and `390x844` mobile layouts were inspected; the mobile audit table
 uses an internal horizontal scroll region.
 
+## Specification Review Evidence
+
+The required cold-start reviewer completed in isolated task
+`01a000d7-d97c-7e60-bbdd-44c611cc17dd`, reading only `SPEC.md` and `PLAN.md`.
+It returned 14 confirmed specification gaps; exact findings and the
+before/after changes are recorded in `SPEC_PROCESS.md`. The resulting
+implementation and external-release work is tracked as Task 13 in `PLAN.md`
+and is not claimed complete by this local evidence.
+
 ## Unavailable External Checks
 
 - Docker image build/run was not executed because Docker is not installed.
 - GitLab CI was not triggered locally.
 - No public URL or remote deployment was exercised.
-- The required cold-start reviewer limited to `SPEC.md` and `PLAN.md` did not
-  return through the available subagent channel. No unreceived feedback is
-  claimed here.

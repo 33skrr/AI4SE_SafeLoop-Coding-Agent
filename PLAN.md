@@ -2,6 +2,8 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
+> **Status convention:** The checkboxes below preserve the original execution plan and are not the live completion source. The dated `Execution Status` section at the end is authoritative; cold-start review amendments are tracked in Task 13.
+
 **Goal:** Build a governance-focused Python Coding Agent Harness that can safely edit a bounded workspace, run pytest, learn from deterministic feedback, pause for approval, and expose the full audit trail through a minimal WebUI.
 
 **Architecture:** A synchronous `AgentLoop` requests one typed action at a time from an injected provider. Deterministic project code validates the action, applies guardrails, dispatches file or pytest tools, persists every transition in SQLite, and builds a bounded next-turn context. FastAPI wraps the same service layer; MockLLM drives all offline tests and the public demonstration, while the OpenAI adapter remains optional.
@@ -134,18 +136,18 @@ class StrictModel(BaseModel):
 
 class ReadFileAction(StrictModel):
     type: Literal["read_file"] = "read_file"
-    path: str = Field(min_length=1)
+    path: str = Field(min_length=1, max_length=1_024)
 
 
 class WriteFileAction(StrictModel):
     type: Literal["write_file"] = "write_file"
-    path: str = Field(min_length=1)
+    path: str = Field(min_length=1, max_length=1_024)
     content: str
 
 
 class RunTestsAction(StrictModel):
     type: Literal["run_tests"] = "run_tests"
-    target: str = ""
+    target: str = Field(default="", max_length=1_024)
 
 
 class FinishAction(StrictModel):
@@ -164,7 +166,7 @@ def parse_action(payload: object) -> Action:
     return _ACTION_ADAPTER.validate_python(payload)
 ```
 
-Also define `TaskStatus`, `PolicyDecision`, `GuardrailResult`, `ToolResult`, `TestFeedback`, `TaskRecord`, `ActionRecord`, `ApprovalRecord`, and `MemoryEntry` with the field names from `SPEC.md`. `Settings` must use `extra="forbid"`, validate `max_steps` in `1..20`, positive byte/time limits, normalized extension strings, sensitive patterns, and `public_demo: bool = False`. `load_settings(path)` must use `yaml.safe_load`, require a mapping, and pass the result through `Settings.model_validate` so unknown or unsafe configuration fails startup.
+Also define `TaskStatus`, `PolicyDecision`, `GuardrailResult`, `ToolResult`, `TestFeedback`, `TaskRecord`, `ActionRecord`, `ApprovalRecord`, and `MemoryEntry` with the field names from `SPEC.md`. `Settings` must use `extra="forbid"`, validate `max_steps` in `1..20`, positive byte/time limits, normalized extension strings, sensitive patterns, and `public_demo: bool = False`. Add hard caps of 64 KiB reads, 64 KiB approval-free writes, 1 MiB absolute writes, 1,100,000-byte action JSON, 20,000-character tool output, and 30-second pytest timeout. YAML may only select a subset of default extensions, add sensitive patterns, or lower limits; widening requires an explicit unsafe-local flag that public-demo mode rejects. `load_settings(path)` must use `yaml.safe_load`, require a mapping, and pass the result through `Settings.model_validate` so unknown or unsafe configuration fails startup.
 
 - [ ] **Step 4: Run model tests**
 
@@ -243,10 +245,10 @@ Expected: collection fails on `safeloop.guardrails`.
 
 1. Reject absolute paths before resolution.
 2. Resolve `workspace` and `workspace / relative_path` with `strict=False`.
-3. require `target.is_relative_to(workspace)` after resolution.
+3. require `target.is_relative_to(workspace)` after resolution and reject every existing symlink component.
 4. Reject every path component matching `.env`, `.env.*`, `*.pem`, `*.key`, or `.git/config` case-insensitively.
 5. Reject disallowed extensions and missing parent directories for writes.
-6. Return `REQUIRE_APPROVAL` for writes under `tests/` or encoded content above `max_write_bytes_without_approval`.
+6. Return the complete risk-reason set and `REQUIRE_APPROVAL` for writes under `tests/`, encoded content above `max_write_bytes_without_approval`, or truncation of an existing non-empty file; deny content above the 1 MiB hard cap.
 7. Allow an empty pytest target as the whole suite; otherwise allow only `tests`, descendants of `tests`, or `test_*.py`/`*_test.py` files inside the workspace.
 8. Return stable reason codes such as `path_escape`, `sensitive_path`, `unsupported_extension`, `test_write`, and `large_write` for audit assertions.
 
@@ -337,7 +339,7 @@ Expected: collection fails on missing modules.
 
 - [ ] **Step 3: Implement tool results, byte/output caps, timeout, and parsing**
 
-`FileTools` must never perform policy decisions; it assumes an already-approved relative path, catches filesystem/encoding errors, and returns `ToolResult`. `PytestRunner.run(target)` must call:
+`FileTools` must receive the normalized path from the guardrail, repeat containment and symlink-chain validation immediately before I/O, catch filesystem/encoding errors, and return `ToolResult`. Writes use a same-directory temporary file plus `os.replace`; they never write directly to the original path. This closes the static-check/tool-use gap within the trusted-workspace threat model. `PytestRunner.run(target)` must call:
 
 ```python
 args = [sys.executable, "-m", "pytest"]
@@ -357,6 +359,8 @@ completed = subprocess.run(
 ```
 
 Combine and cap stdout/stderr, preserve the exit code, treat `0` as passing, treat timeout as `error_code="pytest_timeout"`, and keep the raw capped output when summary parsing is incomplete. `parse_pytest_feedback` must use pytest summary-line regular expressions and never override the exit code as the authority.
+
+Document and test the trust boundary: this invocation constrains the command line but does not sandbox Python imported by pytest. Public mode runs only server-generated fixtures; untrusted local repositories require an external container or VM with restricted filesystem, network, and process permissions.
 
 - [ ] **Step 4: Run the tool tests**
 
@@ -523,7 +527,7 @@ def build_loop(tmp_path: Path, actions: list[dict[str, object]]) -> tuple[AgentL
     return loop, repo, provider, task.id
 
 
-def test_failure_feedback_changes_next_turn_and_finish_requires_pass(tmp_path: Path) -> None:
+def test_failure_feedback_changes_next_turn_and_finish_requires_fresh_pass(tmp_path: Path) -> None:
     loop, repo, provider, task_id = build_loop(tmp_path, [
         {"type": "write_file", "path": "src/math.py", "content": "def add(a, b):\n    return 0\n"},
         {"type": "run_tests", "target": "tests/test_math.py"},
@@ -551,6 +555,8 @@ def test_step_limit_fails_without_finish(tmp_path: Path) -> None:
     assert repo.get_task(task_id).error == "max_steps_exceeded"
 ```
 
+The provider used by this test must conditionally choose the corrective write only when `latest_test.passed is False`; a fixed queue that would return the same write without feedback is insufficient. Add a second regression sequence, `run_tests(pass) -> write_file -> finish`, and assert that the stale pass is rejected until pytest passes again.
+
 - [ ] **Step 2: Verify loop tests fail**
 
 Run: `python -m pytest tests/test_loop.py -v`
@@ -564,9 +570,9 @@ Expected: collection fails on `safeloop.loop` or `ToolDispatcher`.
 - `DENY`: store the decision and feed the denial into the next turn without side effects.
 - `REQUIRE_APPROVAL`: store the pending approval, set `WAITING_APPROVAL`, and return.
 - `ALLOW`: execute, store `ToolResult`, and update latest test feedback for `run_tests`.
-- `finish`: succeed only when latest test feedback exists and passes; otherwise record an invalid finish and continue.
+- `finish`: succeed only when latest test feedback exists, passes, and is bound to the current workspace revision; every successful write increments that revision and invalidates older test feedback.
 
-Count every provider response as a step. Retry invalid output once across consecutive steps, fail after the second invalid output, fail on provider/tool fatal errors with a recorded reason, and fail at the configured maximum step count. Store a task summary memory only after a terminal state.
+Count every provider response as a step. Retry invalid output once across consecutive steps and fail after the second invalid output. Policy denials and action-scoped tool errors (`file_not_found`, `not_utf8`, size/parent errors, pytest failure or timeout) are recorded and returned as feedback; provider failures, database failures, action serialization failures, and execution-recovery mismatches are fatal. Fail at the configured maximum step count. Store a task summary memory only after a terminal state and mark non-success summaries so retrieval cannot treat them as verified project rules.
 
 - [ ] **Step 4: Run loop tests and the existing unit suite**
 
@@ -639,7 +645,7 @@ Expected: collection fails on `safeloop.service` and the missing shared fixture.
 
 - [ ] **Step 3: Add service fixtures and implement approval commands**
 
-Add `tests/conftest.py` with a `service_factory` fixture that creates `tests/`, a temporary SQLite repository, injected `MockLLM`, `AgentLoop`, and `TaskService`. `approve` must atomically mark the approval approved, load the exact pending action, run `Guardrail.evaluate` again against the current filesystem, execute only if still allowed or approval-required for the same reason, store the result, set `RUNNING`, and continue the loop. `reject` must record the human reason and set `REJECTED`. `create_task` must reject a second active task, validate the workspace directory, and reject arbitrary workspaces when `public_demo=True`.
+Add `tests/conftest.py` with a `service_factory` fixture that creates `tests/`, a temporary SQLite repository, injected `MockLLM`, `AgentLoop`, and `TaskService`. Approval creation stores the complete risk-reason set, normalized target, existence marker, and preimage SHA-256. `approve` and `reject` use a single compare-and-set transaction so only `PENDING` can be decided once. `approve` loads the exact pending action, rechecks task state, risk reasons, target and preimage, marks changed approvals `STALE`, and executes only after a successful revalidation; an `INTERRUPTED` task cannot resume an old approval. `reject` records the human reason and sets `REJECTED`. `create_task` defines `PENDING`, `RUNNING`, and `WAITING_APPROVAL` as active and atomically claims the single activity slot in the same transaction, including concurrent HTTP requests. Public demo creates a fresh server-side workspace copy per task, ignores client paths, hides other task timelines, and cleans up terminal workspaces.
 
 - [ ] **Step 4: Run approval and service tests**
 
@@ -692,7 +698,7 @@ Expected: missing credential and OpenAI classes.
 
 - [ ] **Step 3: Implement credential precedence and a single-call OpenAI provider**
 
-Add `fake_keyring` and `fake_openai_client` fixtures to `tests/conftest.py`; both must keep all data in memory. Credential precedence must be mounted secret file, keyring, then `OPENAI_API_KEY`; status returns only configured/source. `set` and `clear` are disabled in public-demo mode. `OpenAIProvider` must require a configured model string, make one Responses API call per action, request JSON output matching the four-action schema, parse the returned JSON object, and translate SDK/network errors to `ProviderError` without logging request headers, keys, or full prompts.
+Add `fake_keyring` and `fake_openai_client` fixtures to `tests/conftest.py`; both must keep all data in memory. Credential precedence must be mounted secret file, keyring, then `OPENAI_API_KEY`; status returns only configured/effective source plus whether that source is read-only. `set` and `clear` affect only keyring and must not claim the effective credential changed while a higher-priority secret file or environment value remains active; both mutations are disabled in public-demo mode. `OpenAIProvider` must require a configured model string, make one Responses API call per action, request JSON output matching the four-action schema, parse the returned JSON object, and translate SDK/network errors to `ProviderError` without logging request headers, keys, or full prompts.
 
 - [ ] **Step 4: Run adapter tests without network**
 
@@ -926,9 +932,9 @@ Run: `python -m safeloop.demo`
 
 Expected: all three governance/feedback mechanisms produce passing evidence.
 
-Run: `git grep -n -I -E "sk-[A-Za-z0-9_-]{12,}|OPENAI_API_KEY=" -- . ":(exclude)PLAN.md"`
+Run a credential scan over the working tree, runtime database/log/snapshot directories, and every commit returned by `git rev-list --all`; exclude only documented placeholder patterns and this plan's command text.
 
-Expected: no credential values are found.
+Expected: no credential values are found in current files, runtime artifacts, or reachable history.
 
 - [ ] **Step 2: Record exact verification evidence**
 
@@ -959,17 +965,86 @@ git add SPEC.md SPEC_PROCESS.md AGENT_LOG.md PLAN.md docs/verification/acceptanc
 git commit -m "docs: record SafeLoop acceptance evidence"
 ```
 
+## Task 13: Cold-Start Review Remediation and External Release
+
+**Files:**
+- Modify: `src/safeloop/config.py`
+- Modify: `src/safeloop/models.py`
+- Modify: `src/safeloop/guardrails.py`
+- Modify: `src/safeloop/tools.py`
+- Modify: `src/safeloop/storage.py`
+- Modify: `src/safeloop/loop.py`
+- Modify: `src/safeloop/service.py`
+- Modify: `src/safeloop/credentials.py`
+- Modify: `src/safeloop/web.py`
+- Modify: `src/safeloop/demo.py`
+- Modify: `tests/test_config.py`, `tests/test_models.py`, `tests/test_guardrails.py`, `tests/test_file_tools.py`, `tests/test_storage.py`, `tests/test_loop.py`, `tests/test_approval.py`, `tests/test_service.py`, `tests/test_credentials.py`, `tests/test_web.py`, `tests/test_demo.py`
+- Modify: `README.md`, `docs/verification/acceptance.md`
+
+- [ ] **Step 1: Add failing boundary and freshness tests**
+
+Add named regressions for the hard action/write/path limits, secure YAML envelope, stale-pass invalidation, conditional feedback-driven Mock behavior, empty-file truncation approval, and tool-time symlink replacement rejection. The stale-pass sequence must be exactly `run_tests(pass) -> write_file -> finish`, followed by a fresh passing test and accepted finish.
+
+Run: `python -m pytest tests/test_config.py tests/test_models.py tests/test_guardrails.py tests/test_file_tools.py tests/test_loop.py tests/test_demo.py -v`
+
+Expected: new assertions fail against the pre-review implementation.
+
+- [ ] **Step 2: Implement bounded actions, fresh test evidence, and safe file replacement**
+
+Enforce the limits and configuration directions from `SPEC.md`; store a monotonic workspace revision on each task and test result; invalidate passing evidence after every successful write. Revalidate the resolved target and symlink chain inside `FileTools`, write through a same-directory temporary file, flush it, and atomically replace the target. The conditional Mock must assert the failed `latest_test` context before returning its correction.
+
+Run: `python -m pytest tests/test_config.py tests/test_models.py tests/test_guardrails.py tests/test_file_tools.py tests/test_loop.py tests/test_demo.py -v`
+
+Expected: all focused boundary and feedback tests pass.
+
+- [ ] **Step 3: Add failing persistence, approval, and concurrency tests**
+
+Cover action decision/execution/feedback timestamps, `EXECUTING/EXECUTED` recovery, simultaneous risk reasons, approval compare-and-set, changed preimage becoming `STALE`, old approval rejection after restart, and two concurrent task creations yielding exactly one active task.
+
+Run: `python -m pytest tests/test_storage.py tests/test_approval.py tests/test_service.py -v`
+
+Expected: new assertions fail against the pre-review schema and service.
+
+- [ ] **Step 4: Implement durable execution and atomic lifecycle transitions**
+
+Migrate SQLite without losing existing rows; make the database claim the active slot and decide approvals atomically; journal file actions as `EXECUTING` before I/O and `EXECUTED` after result persistence. Recovery compares the intended and observed SHA-256, marks uncertain work `INTERRUPTED`, and never automatically replays an action. Persist all timestamps and approval preimage fields defined in `SPEC.md`.
+
+Run: `python -m pytest tests/test_storage.py tests/test_approval.py tests/test_service.py -v`
+
+Expected: all persistence, approval, and concurrency tests pass.
+
+- [ ] **Step 5: Implement credential-source semantics and per-task public isolation**
+
+Make credential status report the effective source and read-only flag; keyring mutation must not claim it changed a higher-priority source. In public mode, ignore client workspace paths, clone a pristine fixture for each task, use unguessable task identifiers, prevent cross-task listing, and delete each task workspace after its terminal evidence has been persisted.
+
+Run: `python -m pytest tests/test_credentials.py tests/test_web.py tests/test_service.py -v`
+
+Expected: source-precedence and two-client isolation tests pass without network or real credentials.
+
+- [ ] **Step 6: Verify distribution and external acceptance**
+
+Run the complete local suite, deterministic demo, package build, Docker build/start/health check, working-tree/runtime/history credential scan, and `git diff --check`. Push the exact commit to NJU GitLab, wait for the `unit-test` job, and record its URL, SHA, and passing status. Deploy that image, then use an external client to verify the public URL, health endpoint, Mock task, per-task workspace isolation, and inability to submit an arbitrary server path. Missing Docker, GitLab, or hosting access remains an explicit incomplete acceptance item.
+
+- [ ] **Step 7: Commit remediation evidence**
+
+```bash
+git add SPEC.md PLAN.md SPEC_PROCESS.md REFLECTION.md AGENT_LOG.md README.md docs/verification/acceptance.md src tests
+git commit -m "fix: close cold-start review gaps"
+```
+
 ## Plan Self-Review
 
-- Spec coverage: Tasks 1-8 cover action validation, governance, tools, feedback, memory, credentials, persistence, approvals, and deterministic stopping; Tasks 9-10 cover the WebUI and mechanism demonstrations; Tasks 11-12 cover Docker, GitLab CI, security documentation, cold-start review, and acceptance evidence.
+- Spec coverage: Tasks 1-8 cover action validation, governance, tools, feedback, memory, credentials, persistence, approvals, and deterministic stopping; Tasks 9-10 cover the WebUI and mechanism demonstrations; Tasks 11-12 cover distribution, the initial acceptance pass, and cold-start review. Task 13 closes the review gaps and performs the required GitLab/public deployment acceptance.
 - Scope: one integrated plan is retained because the graded behavior is the cross-component loop; each task still produces an independently testable increment.
 - Type consistency: the plan consistently uses `Settings`, `Action`, `GuardrailResult`, `ToolResult`, `TestFeedback`, `Repository`, `AgentContext`, `LLMProvider`, `MockLLM`, `AgentLoop`, and `TaskService`.
 - Safety: no task grants arbitrary shell access to the product; shell commands in this document are developer verification commands only.
 - External claims: GitLab pipeline success and a public WebUI URL remain explicit external acceptance items and must not be claimed from local tests alone.
 ## Execution Status (2026-08-14)
 
-Tasks 1-11 are implemented and committed. Task 12 local acceptance is
-complete with `94 passed, 1 skipped`, a successful editable install, demo,
-credential scan, wheel build, and local WebUI smoke test. Docker, GitLab,
-public deployment, and the SPEC/PLAN-only cold-start review were not exercised
-in this environment and are recorded as such in `docs/verification/acceptance.md`.
+Tasks 1-11 are implemented and committed. Task 12 local acceptance produced
+`94 passed, 1 skipped`, a successful editable install, demo, working-tree
+credential scan, wheel build, and local WebUI smoke test. The SPEC/PLAN-only
+cold-start review completed in task `01a000d7-d97c-7e60-bbdd-44c611cc17dd`
+and produced the Task 13 amendments. Those newly specified remediations,
+Docker, GitLab pipeline execution, full-history/runtime credential scan, and
+public deployment remain pending and must not be reported as complete.

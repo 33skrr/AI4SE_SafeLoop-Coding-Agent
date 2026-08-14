@@ -90,7 +90,7 @@
 
 ## 8. 冷启动验证状态
 
-冷启动验证属于 `SPEC.md` 和 `PLAN.md` 完成后的下一道门槛，目前尚未执行。本文件不伪造第二智能体反馈；执行后必须补充它的暂停问题、错误解读、产出差距以及相应的 SPEC/PLAN 修改前后差异。
+冷启动验证已于 2026-08-14 在独立 Codex 任务中完成。审查者只读取 `SPEC.md` 和 `PLAN.md`，没有读取实现、测试、README、其他文档或 Git 历史，也没有修改文件。完整问题、结论和处置见第 11 节。
 
 ## 9. 仓库迁移与实施计划
 
@@ -108,7 +108,51 @@ Origin was absent. Regression tests were added first, then commit `c24f61e`
 changed local state and credential routes to require a loopback peer and
 normalized Referer into the existing origin comparison.
 
-The required cold-start review was attempted with the intended scope of only
-`SPEC.md` and `PLAN.md`, but the subagent channel did not return a review.
-This document deliberately records no invented questions or findings, and no
-specification or plan changes were made on the basis of unavailable feedback.
+The earlier cold-start attempt did not return and no feedback was fabricated.
+A later isolated Codex task completed the required SPEC/PLAN-only review; its
+identity, exact findings, and resulting amendments are recorded below.
+
+## 11. Cold-start SPEC/PLAN review (2026-08-14)
+
+### 11.1 Isolation and prompt
+
+- Codex task: `SafeLoop 冷启动规约审查`
+- Task ID: `01a000d7-d97c-7e60-bbdd-44c611cc17dd`
+- Isolated worktree: `C:\Users\26582\.codex\worktrees\e120\AI4SE_SafeLoop-Coding-Agent`
+- Scope instruction: “严格只读取仓库根目录的 `SPEC.md` 和 `PLAN.md`；不要读取实现代码、README、测试、Git 历史、其他 docs，也不要执行命令或修改任何文件。”
+- Review question: identify “会阻塞实现的歧义、不正确或未经说明的假设、缺失的验收覆盖、会以不同方式实现的行为”，按严重度给出位置、问题、影响和最小修订，并区分确认缺口与实现选择。
+
+审查者没有提出需要等待用户回答的澄清问题，最终明确回答：**`SPEC.md` 和 `PLAN.md` 都需要修订。**
+
+### 11.2 Exact confirmed findings
+
+以下标题、严重度、位置和核心问题按审查者最终回复记录；处置列是主任务核验后的决定。
+
+1. **P0｜错误安全假设：受控 pytest 并不等于受控执行。** 位置：`SPEC.md:103`、`SPEC.md:187`、`PLAN.md:340`。参数数组、`shell=False` 和路径围栏不能阻止被导入的 Python 代码读取外部文件、联网或启动进程。**处置：采纳。** 规约改为“本地工作区必须受信任”，公开模式只运行服务器生成代码，不再把 pytest 调用约束描述为沙箱。
+2. **P0｜陈旧测试结果可以授权成功结束。** 位置：`SPEC.md:78`、`PLAN.md:567`。原规则允许“测试通过 -> 再次写代码 -> finish”。**处置：采纳。** 写入递增工作区修订并使旧测试失效，`finish` 只接受最后一次写入后的通过结果。
+3. **P0｜公共部署是强制验收项，但计划没有部署步骤，也未定义共享实例隔离。** 位置：`SPEC.md:171`、`SPEC.md:366`、`PLAN.md:908`。**处置：采纳。** 保留课程要求的公开 URL，增加真实部署、外部健康检查和任务验证；公共模式改为每任务全新副本、拒绝客户端路径、终态清理和跨任务不可见。
+4. **P1｜“超长内容”和硬上限没有可实现定义。** 位置：`SPEC.md:80`、`SPEC.md:97`、`SPEC.md:178`、`PLAN.md:140`。**处置：采纳。** 明确路径、目标/摘要、动作 JSON、读取、写入和工具输出上限，并区分 64 KiB 审批阈值与 1 MiB 无条件拒绝上限。
+5. **P1｜配置“只能收紧”与计划中的普通校验不一致。** 位置：`SPEC.md:313`、`PLAN.md:167`。**处置：采纳。** 明确扩展名只能取默认子集、敏感模式只能增加、各上限不得突破安全包络；放宽只允许显式不安全本地模式，公共模式禁止。
+6. **P1｜审批恢复缺少并发、幂等和工作区变更规则。** 位置：`SPEC.md:125`、`PLAN.md:642`。重复批准、批准/拒绝竞态、重启后旧批准和等待期间文件变化均未定义，单一 reason 也不能表达多风险。**处置：采纳。** 使用 compare-and-set、完整风险集合和目标预映像；变化后标记 `STALE`，`INTERRUPTED` 任务不能恢复旧审批。
+7. **P1｜SQLite 无法保证数据库与文件副作用原子一致。** 位置：`SPEC.md:212`、`PLAN.md:642`。**处置：采纳。** 将保证缩小为数据库内部原子，增加执行阶段、原子文件替换和启动核对；不声称 SQLite 能回滚文件系统。
+8. **P1｜单活动任务约束没有原子定义。** 位置：`SPEC.md:60`、`PLAN.md:642`。**处置：采纳。** 明确三个活动状态，并要求任务创建和活动槽占用在同一事务或进程锁完成，计划增加并发创建验收。
+9. **P1｜路径检查与实际文件操作之间存在符号链接竞态。** 位置：`SPEC.md:116`、`PLAN.md:242`。**处置：采纳并限定威胁模型。** Guardrail 和工具执行都重新解析并拒绝符号链接链；并发恶意宿主仍由“受信任本地工作区/外部隔离”边界处理。
+10. **P1｜验收没有证明“反馈导致动作改变”。** 位置：`SPEC.md:327`、`PLAN.md:526`。固定动作队列只证明反馈被传入。**处置：采纳。** 计划要求条件式 Mock 在观察到失败反馈后才返回修复动作，并对上下文断言。
+11. **P1｜外部与凭据验收覆盖不足。** 位置：`SPEC.md:362`、`SPEC.md:365`、`PLAN.md:929`。工作树 grep 不能证明历史无 key，计划也没有实际运行 GitLab 流水线。**处置：采纳。** 增加所有可达提交、运行时数据扫描，以及推送、等待流水线、记录 URL/SHA/状态的外部步骤。
+12. **P2｜若干状态和安全行为仍无确定答案。** 位置：`SPEC.md:90`、`SPEC.md:114`、`SPEC.md:205`。工具错误是否继续、空内容是否算删除、动作阶段时间戳均不明确。**处置：采纳。** 增加错误分类；已有非空文件被写空视为需审批的截断；补充判定、执行和反馈时间戳。
+13. **P2｜凭据更新和清除的含义在多来源下不成立。** 位置：`SPEC.md:190`、`SPEC.md:343`、`PLAN.md:695`。**处置：采纳。** 固定 secret file > keyring > environment；状态报告有效来源和只读性，设置/清除只影响 keyring，不虚报有效凭据已变化。
+14. **P2｜计划完成状态自相矛盾。** 位置：`PLAN.md:44`、`PLAN.md:969`。**处置：采纳。** 声明原复选框是不可变执行基线，末尾日期状态为权威，并新增 Task 13 跟踪审查后修复。
+
+### 11.3 Implementation choices, not mandatory gaps
+
+审查者另列四项“仅供考虑”：为连续 `DENY` 设置独立上限；pytest 统计解析失败时使用 `null/unknown`；写文件采用同目录临时文件和原子替换；默认只保存成功任务摘要。前两项保持为实现选择，没有写成强制规约；原子替换因确认的数据库/文件一致性缺口而采纳；失败摘要保留但必须标注为未验证，不能当作项目约定检索。
+
+### 11.4 Before/after change log
+
+- **Before:** pytest 被称为“受控”但没有信任前提。**After:** 明确它不是执行沙箱，本地代码受信任，公共代码由服务器生成。
+- **Before:** 任意历史通过结果可以授权 `finish`。**After:** 测试证据绑定工作区修订，写入立即使旧结果失效。
+- **Before:** 大小、审批、并发和持久化边界多为原则描述。**After:** 写入/动作/路径上限、CAS 审批、预映像、活动状态、执行阶段和恢复规则可直接测试。
+- **Before:** 公开 URL、GitLab pass 和 Git 历史无凭据是声明，没有完整执行步骤。**After:** Task 13 明确推送、等待、记录和外部验证；缺少平台权限时必须报告未完成。
+- **Before:** 固定 Mock 队列可以绕过“反馈改变动作”的实质。**After:** 条件式 Mock 必须观察失败反馈才产生修复动作。
+
+这次审查发生在初版实现之后，因此修订规约不等于实现已经满足新要求。Task 13 是显式待办；在其测试、源码和外部证据完成前，不得把这些新条款记为已验收。
