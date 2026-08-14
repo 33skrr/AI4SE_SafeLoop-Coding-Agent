@@ -7,9 +7,9 @@ from safeloop.credentials import CredentialStore
 
 def test_credential_status_never_returns_plaintext(fake_keyring) -> None:
     store = CredentialStore(keyring_backend=fake_keyring, environ={})
-    store.set("sk-secret-value")
+    store.set("placeholder-secret")
     assert store.status() == {"configured": True, "source": "keyring"}
-    assert "sk-secret-value" not in repr(store.status())
+    assert "placeholder-secret" not in repr(store.status())
     store.clear()
     assert store.status() == {"configured": False, "source": None}
 
@@ -44,4 +44,3 @@ def test_public_demo_disables_mutating_credentials(fake_keyring) -> None:
         store.set("sk-secret")
     with pytest.raises(PermissionError):
         store.clear()
-

@@ -169,11 +169,11 @@ def test_local_credential_endpoints_never_return_plaintext(tmp_path: Path) -> No
     client = local_client(app)
     assert client.put(
         "/api/credentials",
-        json={"value": "sk-secret-value"},
+        json={"value": "placeholder-secret"},
     ).status_code == 204
     status = client.get("/api/credentials/status")
     assert status.json() == {"configured": True, "source": "keyring"}
-    assert "sk-secret-value" not in status.text
+    assert "placeholder-secret" not in status.text
     assert client.delete("/api/credentials").status_code == 204
 
 
@@ -184,7 +184,7 @@ def test_local_state_changes_reject_non_loopback_host(tmp_path: Path) -> None:
     response = client.put(
         "/api/credentials",
         headers={"origin": "http://attacker.example"},
-        json={"value": "sk-must-not-be-stored"},
+        json={"value": "placeholder-must-not-be-stored"},
     )
 
     assert response.status_code == 403
@@ -203,7 +203,7 @@ def test_local_credentials_reject_remote_peer_even_with_localhost_host(
     assert client.get("/api/credentials/status").status_code == 403
     assert client.put(
         "/api/credentials",
-        json={"value": "sk-must-not-be-stored"},
+        json={"value": "placeholder-must-not-be-stored"},
     ).status_code == 403
 
 
