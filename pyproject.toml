@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "safeloop"
+version = "0.1.0"
+description = "A governed coding-agent loop for small Python workspaces"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi",
+    "jinja2",
+    "python-multipart",
+    "pydantic>=2",
+    "pyyaml",
+    "uvicorn",
+    "keyring",
+    "openai",
+]
+
+[project.optional-dependencies]
+test = [
+    "pytest",
+    "httpx",
+]
+
+[project.scripts]
+safeloop = "safeloop.web:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
