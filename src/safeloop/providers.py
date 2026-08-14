@@ -2,11 +2,12 @@
 
 from collections import deque
 from copy import deepcopy
+import json
 from typing import Any, Protocol
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
-from safeloop.models import TestFeedback
+from safeloop.models import Action, TestFeedback
 
 
 class ProviderError(RuntimeError):
@@ -50,3 +51,57 @@ class MockLLM:
         if not self._actions:
             raise ProviderError("mock action queue exhausted")
         return deepcopy(self._actions.popleft())
+
+
+class OpenAIProvider:
+    def __init__(self, *, client: Any, model: str) -> None:
+        normalized_model = model.strip()
+        if not normalized_model:
+            raise ValueError("OpenAI model must be configured")
+        self.client = client
+        self.model = normalized_model
+        self._schema = TypeAdapter(Action).json_schema()
+
+    def next_action(self, context: AgentContext) -> object:
+        request_context = json.dumps(
+            context.model_dump(mode="json"),
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+        try:
+            response = self.client.responses.create(
+                model=self.model,
+                input=[
+                    {
+                        "role": "system",
+                        "content": (
+                            "Return exactly one SafeLoop action. Allowed types are "
+                            "read_file, write_file, run_tests, and finish. Never return "
+                            "shell commands or prose."
+                        ),
+                    },
+                    {"role": "user", "content": request_context},
+                ],
+                text={
+                    "format": {
+                        "type": "json_schema",
+                        "name": "safeloop_action",
+                        "strict": True,
+                        "schema": self._schema,
+                    }
+                },
+                max_output_tokens=1_000,
+            )
+        except Exception as exc:
+            raise ProviderError("OpenAI request failed") from exc
+
+        output_text = getattr(response, "output_text", None)
+        if not isinstance(output_text, str) or not output_text.strip():
+            raise ProviderError("OpenAI response did not contain JSON output")
+        try:
+            payload = json.loads(output_text)
+        except json.JSONDecodeError as exc:
+            raise ProviderError("OpenAI response was not valid JSON") from exc
+        if not isinstance(payload, dict):
+            raise ProviderError("OpenAI response must be a JSON object")
+        return payload
