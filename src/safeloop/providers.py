@@ -16,7 +16,7 @@ class ProviderError(RuntimeError):
 class AgentContext(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    goal: str = Field(min_length=1)
+    goal: str = Field(min_length=1, max_length=4_000)
     memories: tuple[str, ...] = ()
     recent_actions: tuple[dict[str, Any], ...] = ()
     latest_test: TestFeedback | None = None

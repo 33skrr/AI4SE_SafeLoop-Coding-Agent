@@ -7,7 +7,13 @@ import sys
 
 from safeloop.config import Settings
 from safeloop.feedback import parse_pytest_feedback
-from safeloop.models import ToolResult
+from safeloop.models import (
+    Action,
+    ReadFileAction,
+    RunTestsAction,
+    ToolResult,
+    WriteFileAction,
+)
 
 
 class FileTools:
@@ -112,6 +118,23 @@ class PytestRunner:
                 "feedback": feedback.model_dump(mode="json"),
             },
         )
+
+
+class ToolDispatcher:
+    """Route only the executable actions in the SafeLoop protocol."""
+
+    def __init__(self, workspace: Path, settings: Settings) -> None:
+        self.file_tools = FileTools(workspace, settings)
+        self.pytest_runner = PytestRunner(workspace, settings)
+
+    def execute(self, action: Action) -> ToolResult:
+        if isinstance(action, ReadFileAction):
+            return self.file_tools.read(action.path)
+        if isinstance(action, WriteFileAction):
+            return self.file_tools.write(action.path, action.content)
+        if isinstance(action, RunTestsAction):
+            return self.pytest_runner.run(action.target)
+        return _error("unsupported_action", "action has no executable tool")
 
 
 def _combine_output(stdout: str | bytes, stderr: str | bytes) -> str:
