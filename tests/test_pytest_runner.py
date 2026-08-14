@@ -21,6 +21,28 @@ def test_runner_executes_pytest_and_returns_passing_feedback(tmp_path: Path) -> 
     assert result.data["args"][-1] == "tests/test_ok.py"
 
 
+def test_runner_uses_workspace_temp_and_disables_pytest_cache(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    def complete(args, **kwargs):
+        return subprocess.CompletedProcess(args, 0, "1 passed", "")
+
+    monkeypatch.setattr(subprocess, "run", complete)
+
+    result = PytestRunner(tmp_path, Settings()).run()
+
+    assert result.data["args"] == [
+        result.data["args"][0],
+        "-m",
+        "pytest",
+        "-p",
+        "no:cacheprovider",
+        "--basetemp",
+        str(tmp_path / ".safeloop-pytest-tmp"),
+    ]
+
+
 def test_runner_treats_test_failure_as_feedback_not_tool_crash(tmp_path: Path) -> None:
     (tmp_path / "tests").mkdir()
     (tmp_path / "tests" / "test_fail.py").write_text(

@@ -74,7 +74,15 @@ class PytestRunner:
         self.settings = settings
 
     def run(self, target: str = "") -> ToolResult:
-        args = [sys.executable, "-m", "pytest"]
+        args = [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-p",
+            "no:cacheprovider",
+            "--basetemp",
+            str(self.workspace / ".safeloop-pytest-tmp"),
+        ]
         if target:
             args.append(target)
         try:
