@@ -152,8 +152,8 @@ class ActionRecord(StrictModel):
     step_no: int
     action_type: str
     payload_json: str
-    guardrail_decision: PolicyDecision
-    guardrail_reason: str
+    guardrail_decision: PolicyDecision | None = None
+    guardrail_reason: str | None = None
     tool_result_json: str | None = None
     created_at: datetime
 
