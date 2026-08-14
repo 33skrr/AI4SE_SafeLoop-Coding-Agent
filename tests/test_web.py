@@ -69,6 +69,10 @@ def build_web_stack(
     return create_app(settings, service, credentials), service, workspace
 
 
+def local_client(app) -> TestClient:
+    return TestClient(app, client=("127.0.0.1", 50000))
+
+
 def test_create_and_inspect_mock_task(tmp_path: Path) -> None:
     app, _, workspace = build_web_stack(
         tmp_path,
@@ -77,7 +81,7 @@ def test_create_and_inspect_mock_task(tmp_path: Path) -> None:
             {"type": "finish", "summary": "done"},
         ],
     )
-    client = TestClient(app)
+    client = local_client(app)
     response = client.post(
         "/api/tasks",
         json={
@@ -108,7 +112,7 @@ def test_task_page_shows_timeline_and_approval_controls(tmp_path: Path) -> None:
     )
     task = service.create_task("add test", workspace, "mock", 8)
     service.run_now(task.id)
-    client = TestClient(app)
+    client = local_client(app)
     response = client.get(f"/tasks/{task.id}")
     assert response.status_code == 200
     assert "Approval required" in response.text
@@ -133,7 +137,7 @@ def test_api_approval_resumes_waiting_task(tmp_path: Path) -> None:
     task = service.create_task("add test", workspace, "mock", 8)
     service.run_now(task.id)
     approval = service.pending_approval(task.id)
-    client = TestClient(app)
+    client = local_client(app)
     response = client.post(
         f"/api/approvals/{approval.id}/approve",
         json={"reason": "reviewed"},
@@ -162,7 +166,7 @@ def test_approval_routes_do_not_run_blocking_loop_on_event_loop(
 
 def test_local_credential_endpoints_never_return_plaintext(tmp_path: Path) -> None:
     app, _, _ = build_web_stack(tmp_path, [])
-    client = TestClient(app)
+    client = local_client(app)
     assert client.put(
         "/api/credentials",
         json={"value": "sk-secret-value"},
@@ -181,6 +185,43 @@ def test_local_state_changes_reject_non_loopback_host(tmp_path: Path) -> None:
         "/api/credentials",
         headers={"origin": "http://attacker.example"},
         json={"value": "sk-must-not-be-stored"},
+    )
+
+    assert response.status_code == 403
+
+
+def test_local_credentials_reject_remote_peer_even_with_localhost_host(
+    tmp_path: Path,
+) -> None:
+    app, _, _ = build_web_stack(tmp_path, [])
+    client = TestClient(
+        app,
+        base_url="http://localhost",
+        client=("203.0.113.10", 50000),
+    )
+
+    assert client.get("/api/credentials/status").status_code == 403
+    assert client.put(
+        "/api/credentials",
+        json={"value": "sk-must-not-be-stored"},
+    ).status_code == 403
+
+
+def test_state_change_rejects_cross_site_referer_without_origin(
+    tmp_path: Path,
+) -> None:
+    app, _, workspace = build_web_stack(tmp_path, [], public_demo=True)
+    client = TestClient(app)
+
+    response = client.post(
+        "/api/tasks",
+        headers={"referer": "https://attacker.example/form"},
+        json={
+            "goal": "inspect",
+            "workspace": str(workspace),
+            "provider": "mock",
+            "max_steps": 8,
+        },
     )
 
     assert response.status_code == 403

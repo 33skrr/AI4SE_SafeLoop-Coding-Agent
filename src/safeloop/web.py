@@ -2,8 +2,10 @@
 
 import json
 import os
+from ipaddress import ip_address
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Form, Request, Response
 from fastapi.exceptions import RequestValidationError
@@ -24,7 +26,12 @@ from safeloop.tools import ToolDispatcher
 
 
 PACKAGE_DIR = Path(__file__).parent
-LOCAL_CONSOLE_HOSTS = {"127.0.0.1", "::1", "localhost", "testserver"}
+LOCAL_CREDENTIAL_PATHS = {
+    "/api/credentials",
+    "/api/credentials/status",
+    "/credentials",
+    "/credentials/clear",
+}
 
 
 class ApiModel(BaseModel):
@@ -61,16 +68,22 @@ def create_app(
 
     @app.middleware("http")
     async def same_origin_posts(request: Request, call_next):
+        if (
+            not settings.public_demo
+            and request.url.path in LOCAL_CREDENTIAL_PATHS
+            and not _is_loopback_peer(request)
+        ):
+            return JSONResponse(
+                {"detail": "credential endpoints require a loopback client"},
+                status_code=403,
+            )
         if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
-            if (
-                not settings.public_demo
-                and request.url.hostname not in LOCAL_CONSOLE_HOSTS
-            ):
+            if not settings.public_demo and not _is_loopback_peer(request):
                 return JSONResponse(
-                    {"detail": "untrusted local console host"},
+                    {"detail": "local state changes require a loopback client"},
                     status_code=403,
                 )
-            origin = request.headers.get("origin")
+            origin = request.headers.get("origin") or _referer_origin(request)
             host = request.headers.get("host")
             if origin and host:
                 expected = f"{request.url.scheme}://{host}"
@@ -206,6 +219,25 @@ def create_app(
             return RedirectResponse("/", status_code=303)
 
     return app
+
+
+def _is_loopback_peer(request: Request) -> bool:
+    if request.client is None:
+        return False
+    try:
+        return ip_address(request.client.host).is_loopback
+    except ValueError:
+        return False
+
+
+def _referer_origin(request: Request) -> str | None:
+    referer = request.headers.get("referer")
+    if not referer:
+        return None
+    parsed = urlsplit(referer)
+    if not parsed.scheme or not parsed.netloc:
+        return None
+    return f"{parsed.scheme}://{parsed.netloc}"
 
 
 def _task_detail(service: TaskService, task_id: str) -> dict[str, object]:
