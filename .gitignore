@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+build/
+dist/
+
+# Test and tool output
+.pytest_cache/
+.test-tmp/
+.safeloop-pytest-tmp/
+
+# SafeLoop runtime data and credentials
+.env
+.env.*
+*.db
+*.sqlite
+*.sqlite3
+*.log
+.safeloop/
+.safeloop-*/
+
+# Editors and operating systems
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

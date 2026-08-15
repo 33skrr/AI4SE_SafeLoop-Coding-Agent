@@ -1,0 +1,83 @@
+{% extends "base.html" %}
+{% block title %}Task {{ task.id[:8] }} | SafeLoop{% endblock %}
+{% block head %}
+  {% if task.status.value in ['PENDING', 'RUNNING'] %}<meta http-equiv="refresh" content="2">{% endif %}
+{% endblock %}
+{% block content %}
+<section class="page-heading task-heading">
+  <div>
+    <p class="eyebrow">Task {{ task.id[:8] }}</p>
+    <h1>{{ task.goal }}</h1>
+  </div>
+  <span class="status-badge status-{{ task.status.value|lower }}">{{ task.status.value }}</span>
+</section>
+
+<dl class="task-facts">
+  <div><dt>Provider</dt><dd>{{ task.provider }}</dd></div>
+  <div><dt>Steps</dt><dd>{{ task.step_count }} / {{ task.max_steps }}</dd></div>
+  <div><dt>Workspace</dt><dd>{{ display_workspace }}</dd></div>
+</dl>
+
+{% if approval %}
+<section class="approval-tool" aria-labelledby="approval-title">
+  <div>
+    <p class="eyebrow">Approval required</p>
+    <h2 id="approval-title">{{ approval.risk_reasons|join(', ') }}</h2>
+  </div>
+  <div class="approval-actions">
+    <form method="post" action="/approvals/{{ approval.id }}/approve">
+      <input type="hidden" name="reason" value="Approved in operator console">
+      <button class="primary-button" type="submit">Approve</button>
+    </form>
+    <form method="post" action="/approvals/{{ approval.id }}/reject">
+      <input type="hidden" name="reason" value="Rejected in operator console">
+      <button class="danger-button" type="submit">Reject</button>
+    </form>
+  </div>
+</section>
+{% endif %}
+
+{% if latest_test %}
+<section class="test-strip {% if latest_test.passed %}test-pass{% else %}test-fail{% endif %}">
+  <strong>{% if latest_test.passed %}pytest passed{% else %}pytest failed{% endif %}</strong>
+  <span>{{ latest_test.passed_count }} passed, {{ latest_test.failed_count }} failed</span>
+</section>
+{% endif %}
+
+<section class="timeline-section">
+  <div class="section-heading">
+    <div><p class="eyebrow">Audit trail</p><h2>Action timeline</h2></div>
+    <span>{{ actions|length }} actions</span>
+  </div>
+  {% if actions %}
+  <div class="timeline-table-wrap">
+    <table class="timeline-table">
+      <thead><tr><th>Step</th><th>Action</th><th>Decision</th><th>Payload</th><th>Result</th></tr></thead>
+      <tbody>
+      {% for action in actions %}
+        <tr>
+          <td>{{ action.record.step_no }}</td>
+          <td>{{ action.record.action_type }}</td>
+          <td>
+            <strong>{{ action.record.guardrail_decision.value if action.record.guardrail_decision else 'PENDING' }}</strong>
+            <span>{{ action.record.guardrail_reasons|join(', ') }}</span>
+          </td>
+          <td><pre>{{ action.payload_text }}</pre></td>
+          <td><pre>{{ action.result_text }}</pre></td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p class="empty-state">No actions recorded yet.</p>
+  {% endif %}
+</section>
+
+{% if task.summary or task.error %}
+<section class="final-strip">
+  <strong>{% if task.summary %}Summary{% else %}Error{% endif %}</strong>
+  <span>{{ task.summary or task.error }}</span>
+</section>
+{% endif %}
+{% endblock %}

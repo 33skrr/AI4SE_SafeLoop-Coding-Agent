@@ -1,0 +1,70 @@
+{% extends "base.html" %}
+{% block title %}New task | SafeLoop{% endblock %}
+{% block content %}
+<section class="page-heading">
+  <div>
+    <p class="eyebrow">Operator console</p>
+    <h1>New task</h1>
+  </div>
+  {% if active_task %}
+  <a class="secondary-button" href="/tasks/{{ active_task.id }}">Open active task</a>
+  {% endif %}
+</section>
+
+<section class="work-section">
+  <form class="task-form" method="post" action="/tasks">
+    <label for="goal">Goal</label>
+    <textarea id="goal" name="goal" rows="4" maxlength="4000" required></textarea>
+
+    {% if settings.public_demo %}
+    <input type="hidden" name="provider" value="mock">
+    <div class="field-summary"><span>Workspace</span><strong>{{ public_workspace }}</strong></div>
+    <div class="field-summary"><span>Provider</span><strong>Mock</strong></div>
+    {% else %}
+    <div class="form-grid">
+      <div>
+        <label for="workspace">Workspace</label>
+        <input id="workspace" name="workspace" type="text" required>
+      </div>
+      <div>
+        <label for="provider">Provider</label>
+        <select id="provider" name="provider">
+          <option value="mock">Mock</option>
+          <option value="openai">OpenAI</option>
+        </select>
+      </div>
+    </div>
+    {% endif %}
+
+    <div class="step-row">
+      <label for="max_steps">Maximum steps</label>
+      <input id="max_steps" name="max_steps" type="number" value="8" min="1" max="20">
+    </div>
+    <button class="primary-button" type="submit">Start task</button>
+  </form>
+</section>
+
+{% if not settings.public_demo %}
+<section class="work-section credentials-section">
+  <div class="section-heading">
+    <div>
+      <p class="eyebrow">Local credential</p>
+      <h2>OpenAI key</h2>
+    </div>
+    <span class="status-dot {% if credential_status.configured %}configured{% endif %}"></span>
+  </div>
+  <form class="credential-form" method="post" action="/credentials">
+    <div>
+      <label for="credential">Set or replace key</label>
+      <input id="credential" name="value" type="password" autocomplete="off" required>
+    </div>
+    <button class="secondary-button" type="submit">Save</button>
+  </form>
+  {% if credential_status.configured %}
+  <form method="post" action="/credentials/clear">
+    <button class="danger-button" type="submit">Clear key</button>
+  </form>
+  {% endif %}
+</section>
+{% endif %}
+{% endblock %}
