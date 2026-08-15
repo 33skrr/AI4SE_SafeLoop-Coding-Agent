@@ -1,7 +1,11 @@
 from hashlib import sha256
 from pathlib import Path
 
+import pytest
+
 from safeloop.config import Settings
+from safeloop.guardrails import Guardrail
+from safeloop.models import PolicyDecision, WriteFileAction
 from safeloop.tools import FileTools
 
 
@@ -38,3 +42,57 @@ def test_missing_file_and_parent_are_structured_errors(tmp_path: Path) -> None:
     assert missing.error_code == "file_not_found"
     assert write.error_code == "parent_missing"
 
+
+def test_tools_reject_relative_escape_even_after_guardrail_boundary(
+    tmp_path: Path,
+) -> None:
+    outside = tmp_path.parent / "outside.py"
+    outside.write_text("secret\n", encoding="utf-8")
+
+    result = FileTools(tmp_path, Settings()).read("../outside.py")
+
+    assert result.ok is False
+    assert result.error_code == "path_escape"
+
+
+def test_tool_rejects_symlink_swapped_after_guardrail(
+    tmp_path: Path,
+    tmp_path_factory: pytest.TempPathFactory,
+) -> None:
+    source = tmp_path / "src"
+    source.mkdir()
+    action = WriteFileAction(path="src/app.py", content="changed\n")
+    decision = Guardrail(Settings()).evaluate(tmp_path, action)
+    assert decision.decision is PolicyDecision.ALLOW
+
+    source.rmdir()
+    outside = tmp_path_factory.mktemp("tool-race-outside")
+    try:
+        source.symlink_to(outside, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlink creation is unavailable")
+
+    result = FileTools(tmp_path, Settings()).write(action.path, action.content)
+
+    assert result.ok is False
+    assert result.error_code in {"path_escape", "symlink_path"}
+    assert not (outside / "app.py").exists()
+
+
+def test_atomic_replace_failure_preserves_original(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    target = tmp_path / "app.py"
+    target.write_text("original\n", encoding="utf-8")
+
+    def fail_replace(self: Path, target: Path) -> Path:
+        raise OSError("replace blocked")
+
+    monkeypatch.setattr(Path, "replace", fail_replace)
+    result = FileTools(tmp_path, Settings()).write("app.py", "changed\n")
+
+    assert result.ok is False
+    assert result.error_code == "write_failed"
+    assert target.read_text(encoding="utf-8") == "original\n"
+    assert list(tmp_path.glob(".safeloop-write-*")) == []

@@ -49,7 +49,7 @@ def service_factory():
         )
         task = service.create_task(
             "complete the requested change",
-            workspace,
+            None if public_demo else workspace,
             "mock",
             max_steps,
         )

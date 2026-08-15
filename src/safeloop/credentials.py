@@ -36,7 +36,11 @@ class CredentialStore:
 
     def status(self) -> dict[str, bool | str | None]:
         value, source = self._resolve()
-        return {"configured": value is not None, "source": source}
+        return {
+            "configured": value is not None,
+            "source": source,
+            "read_only": source in {"secret_file", "environment"},
+        }
 
     def set(self, value: str) -> None:
         if self.public_demo:

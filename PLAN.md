@@ -1016,6 +1016,7 @@ Expected: all persistence, approval, and concurrency tests pass.
 - [ ] **Step 5: Implement credential-source semantics and per-task public isolation**
 
 Make credential status report the effective source and read-only flag; keyring mutation must not claim it changed a higher-priority source. In public mode, ignore client workspace paths, clone a pristine fixture for each task, use unguessable task identifiers, prevent cross-task listing, and delete each task workspace after its terminal evidence has been persisted.
+In local mode, credential and state-changing routes must require both a loopback TCP peer and a loopback/localhost Host so DNS rebinding cannot satisfy same-origin checks with an attacker domain.
 
 Run: `python -m pytest tests/test_credentials.py tests/test_web.py tests/test_service.py -v`
 
@@ -1039,12 +1040,20 @@ git commit -m "fix: close cold-start review gaps"
 - Type consistency: the plan consistently uses `Settings`, `Action`, `GuardrailResult`, `ToolResult`, `TestFeedback`, `Repository`, `AgentContext`, `LLMProvider`, `MockLLM`, `AgentLoop`, and `TaskService`.
 - Safety: no task grants arbitrary shell access to the product; shell commands in this document are developer verification commands only.
 - External claims: GitLab pipeline success and a public WebUI URL remain explicit external acceptance items and must not be claimed from local tests alone.
-## Execution Status (2026-08-14)
+## Execution Status (2026-08-15)
 
 Tasks 1-11 are implemented and committed. Task 12 local acceptance produced
-`94 passed, 1 skipped`, a successful editable install, demo, working-tree
-credential scan, wheel build, and local WebUI smoke test. The SPEC/PLAN-only
-cold-start review completed in task `01a000d7-d97c-7e60-bbdd-44c611cc17dd`
-and produced the Task 13 amendments. Those newly specified remediations,
-Docker, GitLab pipeline execution, full-history/runtime credential scan, and
-public deployment remain pending and must not be reported as complete.
+an initial `94 passed, 1 skipped`, a successful editable install, demo,
+working-tree credential scan, wheel build, and local WebUI smoke test. The
+SPEC/PLAN-only cold-start review completed in task
+`01a000d7-d97c-7e60-bbdd-44c611cc17dd` and produced the Task 13 amendments.
+
+Task 13 steps 1-5 are implemented locally with explicit red-green regressions.
+The fresh full suite is `126 passed, 3 skipped`; the focused boundary,
+persistence, and public-mode groups are `61 passed, 3 skipped`, `20 passed`,
+and `25 passed`. The deterministic demo, wheel build, wheel resource check,
+working-tree scan, reachable-history scan, and `git diff --check` pass. The
+three skips are Windows symlink-creation cases. Docker is unavailable, the
+repository has no NJU GitLab remote, and no public deployment URL was tested;
+therefore Task 13 step 6 remains externally incomplete. Step 7 is complete
+only after the remediation commit is created.

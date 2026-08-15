@@ -15,14 +15,14 @@
 <dl class="task-facts">
   <div><dt>Provider</dt><dd>{{ task.provider }}</dd></div>
   <div><dt>Steps</dt><dd>{{ task.step_count }} / {{ task.max_steps }}</dd></div>
-  <div><dt>Workspace</dt><dd>{{ task.workspace }}</dd></div>
+  <div><dt>Workspace</dt><dd>{{ display_workspace }}</dd></div>
 </dl>
 
 {% if approval %}
 <section class="approval-tool" aria-labelledby="approval-title">
   <div>
     <p class="eyebrow">Approval required</p>
-    <h2 id="approval-title">{{ actions[-1].record.guardrail_reason }}</h2>
+    <h2 id="approval-title">{{ approval.risk_reasons|join(', ') }}</h2>
   </div>
   <div class="approval-actions">
     <form method="post" action="/approvals/{{ approval.id }}/approve">
@@ -60,7 +60,7 @@
           <td>{{ action.record.action_type }}</td>
           <td>
             <strong>{{ action.record.guardrail_decision.value if action.record.guardrail_decision else 'PENDING' }}</strong>
-            <span>{{ action.record.guardrail_reason or '' }}</span>
+            <span>{{ action.record.guardrail_reasons|join(', ') }}</span>
           </td>
           <td><pre>{{ action.payload_text }}</pre></td>
           <td><pre>{{ action.result_text }}</pre></td>

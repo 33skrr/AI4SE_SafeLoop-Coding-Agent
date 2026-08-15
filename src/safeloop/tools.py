@@ -1,9 +1,11 @@
 """Controlled file and pytest tools used after governance approval."""
 
 from hashlib import sha256
+import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 
 from safeloop.config import Settings
 from safeloop.feedback import parse_pytest_feedback
@@ -22,7 +24,10 @@ class FileTools:
         self.settings = settings
 
     def read(self, path: str) -> ToolResult:
-        target = self.workspace / path
+        target, path_error = self._validated_target(path)
+        if path_error is not None:
+            return path_error
+        assert target is not None
         try:
             size = target.stat().st_size
             if size > self.settings.max_read_bytes:
@@ -47,18 +52,40 @@ class FileTools:
         )
 
     def write(self, path: str, content: str) -> ToolResult:
-        target = self.workspace / path
+        target, path_error = self._validated_target(path)
+        if path_error is not None:
+            return path_error
+        assert target is not None
         if not target.parent.is_dir():
             return _error("parent_missing", "parent directory does not exist")
         encoded = content.encode("utf-8")
+        if len(encoded) > self.settings.max_write_bytes:
+            return _error("file_too_large", "write exceeds the absolute byte limit")
+        temporary: Path | None = None
         try:
-            target.write_bytes(encoded)
+            with tempfile.NamedTemporaryFile(
+                mode="wb",
+                dir=target.parent,
+                prefix=".safeloop-write-",
+                delete=False,
+            ) as stream:
+                temporary = Path(stream.name)
+                stream.write(encoded)
+                stream.flush()
+                os.fsync(stream.fileno())
+            temporary.replace(target)
         except PermissionError:
             return _error("permission_denied", "file cannot be written")
         except IsADirectoryError:
             return _error("not_a_file", "path is not a file")
         except OSError as exc:
             return _error("write_failed", str(exc))
+        finally:
+            if temporary is not None:
+                try:
+                    temporary.unlink(missing_ok=True)
+                except OSError:
+                    pass
         return ToolResult(
             ok=True,
             data={
@@ -66,6 +93,22 @@ class FileTools:
                 "sha256": sha256(encoded).hexdigest(),
             },
         )
+
+    def _validated_target(self, path: str) -> tuple[Path | None, ToolResult | None]:
+        supplied = Path(path)
+        if supplied.is_absolute():
+            return None, _error("path_escape", "path must be relative")
+
+        lexical = self.workspace
+        for component in supplied.parts:
+            lexical = lexical / component
+            if lexical.is_symlink():
+                return None, _error("symlink_path", "symlink paths are not allowed")
+
+        target = (self.workspace / supplied).resolve(strict=False)
+        if not target.is_relative_to(self.workspace):
+            return None, _error("path_escape", "path escapes the workspace")
+        return target, None
 
 
 class PytestRunner:

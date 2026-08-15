@@ -40,7 +40,7 @@ class ApiModel(BaseModel):
 
 class TaskCreateRequest(ApiModel):
     goal: str = Field(min_length=1, max_length=4_000)
-    workspace: str = Field(min_length=1)
+    workspace: str | None = None
     provider: Literal["mock", "openai"]
     max_steps: int = Field(default=8, ge=1, le=20)
 
@@ -71,14 +71,20 @@ def create_app(
         if (
             not settings.public_demo
             and request.url.path in LOCAL_CREDENTIAL_PATHS
-            and not _is_loopback_peer(request)
+            and (
+                not _is_loopback_peer(request)
+                or not _is_loopback_host(request)
+            )
         ):
             return JSONResponse(
                 {"detail": "credential endpoints require a loopback client"},
                 status_code=403,
             )
         if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
-            if not settings.public_demo and not _is_loopback_peer(request):
+            if not settings.public_demo and (
+                not _is_loopback_peer(request)
+                or not _is_loopback_host(request)
+            ):
                 return JSONResponse(
                     {"detail": "local state changes require a loopback client"},
                     status_code=403,
@@ -113,8 +119,12 @@ def create_app(
             "index.html",
             {
                 "settings": settings,
-                "active_task": service.repository.active_task(),
-                "public_workspace": service.public_workspace,
+                "active_task": (
+                    None
+                    if settings.public_demo
+                    else service.repository.active_task()
+                ),
+                "public_workspace": "Fresh isolated copy",
                 "credential_status": (
                     None if settings.public_demo else credential_store.status()
                 ),
@@ -124,7 +134,7 @@ def create_app(
     @app.post("/tasks")
     async def create_task_form(
         goal: str = Form(...),
-        workspace: str = Form(...),
+        workspace: str = Form(""),
         provider: Literal["mock", "openai"] = Form(...),
         max_steps: int = Form(8),
     ):
@@ -138,7 +148,15 @@ def create_app(
         return templates.TemplateResponse(
             request,
             "task.html",
-            {"settings": settings, **detail},
+            {
+                "settings": settings,
+                "display_workspace": (
+                    "isolated-demo"
+                    if settings.public_demo
+                    else detail["task"].workspace
+                ),
+                **detail,
+            },
         )
 
     @app.post("/approvals/{approval_id}/approve")
@@ -166,13 +184,13 @@ def create_app(
             payload.max_steps,
         )
         service.start(task.id)
-        return task.model_dump(mode="json")
+        return _task_payload(task, settings)
 
     @app.get("/api/tasks/{task_id}")
     async def task_detail_api(task_id: str):
         detail = _task_detail(service, task_id)
         return {
-            "task": detail["task"].model_dump(mode="json"),
+            "task": _task_payload(detail["task"], settings),
             "actions": [item["record"].model_dump(mode="json") for item in detail["actions"]],
             "approval": (
                 detail["approval"].model_dump(mode="json")
@@ -185,12 +203,12 @@ def create_app(
     @app.post("/api/approvals/{approval_id}/approve")
     def approve_api(approval_id: str, payload: ReasonRequest):
         task = service.approve(approval_id, payload.reason)
-        return task.model_dump(mode="json")
+        return _task_payload(task, settings)
 
     @app.post("/api/approvals/{approval_id}/reject")
     async def reject_api(approval_id: str, payload: ReasonRequest):
         task = service.reject(approval_id, payload.reason)
-        return task.model_dump(mode="json")
+        return _task_payload(task, settings)
 
     if not settings.public_demo:
 
@@ -230,6 +248,19 @@ def _is_loopback_peer(request: Request) -> bool:
         return False
 
 
+def _is_loopback_host(request: Request) -> bool:
+    hostname = request.url.hostname
+    if hostname is None:
+        return False
+    lowered = hostname.rstrip(".").lower()
+    if lowered == "localhost" or lowered.endswith(".localhost"):
+        return True
+    try:
+        return ip_address(lowered).is_loopback
+    except ValueError:
+        return False
+
+
 def _referer_origin(request: Request) -> str | None:
     referer = request.headers.get("referer")
     if not referer:
@@ -250,7 +281,11 @@ def _task_detail(service: TaskService, task_id: str) -> dict[str, object]:
         result = json.loads(record.tool_result_json) if record.tool_result_json else None
         if record.action_type == "run_tests" and result:
             feedback = result.get("data", {}).get("feedback")
-            if isinstance(feedback, dict):
+            if (
+                isinstance(feedback, dict)
+                and feedback.get("workspace_revision", 0)
+                == task.workspace_revision
+            ):
                 latest_test = feedback
         action_views.append(
             {
@@ -269,6 +304,13 @@ def _task_detail(service: TaskService, task_id: str) -> dict[str, object]:
         "approval": service.repository.pending_approval(task_id),
         "latest_test": latest_test,
     }
+
+
+def _task_payload(task, settings: Settings) -> dict[str, object]:
+    payload = task.model_dump(mode="json")
+    if settings.public_demo:
+        payload["workspace"] = "isolated-demo"
+    return payload
 
 
 def build_default_app() -> FastAPI:

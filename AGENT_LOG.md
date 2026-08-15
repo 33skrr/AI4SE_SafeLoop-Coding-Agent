@@ -76,3 +76,14 @@
 - Documentation changes: recorded the exact findings and dispositions in `SPEC_PROCESS.md`; amended `SPEC.md` and `PLAN.md`; added Task 13 for implementation and external release remediation; added `REFLECTION.md`.
 - Human intervention: user supplied the final delivery checklist and requested the reflection questions; the public URL and GitLab pass remain unverified external requirements.
 - Lesson: a cold-start reviewer is most useful before implementation. Documentation amendments define the next engineering work but do not by themselves prove the newly specified behavior.
+
+## 2026-08-15 - Task 13 cold-start remediation
+
+- Task: implement the cold-start review amendments and close the independent code-review findings.
+- Skills: `using-superpowers`, `executing-plans`, `test-driven-development`, `systematic-debugging`, `receiving-code-review`, and `verification-before-completion`.
+- TDD result: added failing regressions for configuration relationships, blank workspaces, public path redaction, symlink chains, persisted workspace revisions, bounded raw action audits, SHA-256 restart reconciliation, complete risk reasons, feedback-dependent demonstration, approval CAS concurrency, atomic approval execution claims, stale approvals after denial/restart, stale WebUI evidence, and DNS-rebinding Host checks; all executable regressions turned green.
+- Implementation result: successful writes atomically persist their result and increment a task revision; pytest evidence records that revision; restart recovery compares intended and observed hashes without replay; approval, task, and action execution states are claimed in one transaction; actions persist all guardrail reasons; public task payloads redact server paths; local state changes require loopback peer and Host; wheel package data is present.
+- Verification: full suite `126 passed, 3 skipped`; focused suites `61 passed, 3 skipped`, `20 passed`, and `25 passed`; deterministic demo succeeded; wheel SHA-256 `2bc6d624f4368a2b18784c5243e79ec50cb7956fd275c3a2092ed5810d347e51`; current-tree and reachable-history strict credential scans returned zero matches; `git diff --check` passed after documentation edits.
+- Environment limits: Docker is unavailable, only a GitHub remote is configured, no NJU GitLab pipeline was run, and no public deployment URL was tested.
+- Human intervention: the user asked to continue the first required project item; no credentials, deployment target, or external CI authorization were supplied.
+- Lesson: persisting freshness and recovery metadata is necessary because an in-memory invalidation can make the loop correct while leaving the audit API misleading after restart.

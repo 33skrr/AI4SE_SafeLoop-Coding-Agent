@@ -50,7 +50,10 @@ class MockLLM:
         self.contexts.append(context)
         if not self._actions:
             raise ProviderError("mock action queue exhausted")
-        return deepcopy(self._actions.popleft())
+        scripted = self._actions.popleft()
+        if callable(scripted):
+            return deepcopy(scripted(context))
+        return deepcopy(scripted)
 
 
 class OpenAIProvider:

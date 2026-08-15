@@ -14,6 +14,7 @@ def test_path_escape_demo_is_denied() -> None:
 def test_feedback_demo_fails_then_corrects() -> None:
     result = run_feedback_demo()
     assert result["test_results"] == [False, True]
+    assert result["correction_saw_failed_feedback"] is True
     assert result["status"] == "SUCCEEDED"
 
 

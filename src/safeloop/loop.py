@@ -1,5 +1,6 @@
 """Governed, feedback-driven coding-agent loop."""
 
+from hashlib import sha256
 import json
 from pathlib import Path
 from typing import Any
@@ -10,12 +11,14 @@ from safeloop.config import Settings
 from safeloop.guardrails import Guardrail
 from safeloop.models import (
     FinishAction,
+    MAX_ACTION_JSON_BYTES,
     MemoryKind,
     PolicyDecision,
     RunTestsAction,
     TaskStatus,
     TestFeedback,
     ToolResult,
+    WriteFileAction,
     parse_action,
 )
 from safeloop.providers import AgentContext, LLMProvider, ProviderError
@@ -103,6 +106,7 @@ class AgentLoop:
                 action_record.id,
                 decision.decision,
                 decision.reason,
+                reasons=decision.reasons or (decision.reason,),
             )
 
             if decision.decision is PolicyDecision.DENY:
@@ -118,10 +122,18 @@ class AgentLoop:
                 continue
 
             if decision.decision is PolicyDecision.REQUIRE_APPROVAL:
+                preimage_exists, preimage_sha256 = _path_preimage(
+                    Path(task.workspace),
+                    decision.normalized_path,
+                )
                 self.repository.create_approval(
                     task_id,
                     action_record.id,
                     decision.reason,
+                    risk_reasons=decision.reasons or (decision.reason,),
+                    normalized_path=decision.normalized_path,
+                    preimage_exists=preimage_exists,
+                    preimage_sha256=preimage_sha256,
                 )
                 self.repository.update_task(
                     task_id,
@@ -130,7 +142,15 @@ class AgentLoop:
                 return
 
             if isinstance(action, FinishAction):
-                if latest_test is not None and latest_test.passed:
+                self.repository.mark_action_executing(action_record.id)
+                current_revision = self.repository.get_task(
+                    task_id
+                ).workspace_revision
+                if (
+                    latest_test is not None
+                    and latest_test.passed
+                    and latest_test.workspace_revision == current_revision
+                ):
                     self.repository.set_action_result(
                         action_record.id,
                         ToolResult(
@@ -155,15 +175,38 @@ class AgentLoop:
                 continue
 
             invalid_count = 0
+            self.repository.mark_action_executing(action_record.id)
             result = self.dispatcher.execute(action)
-            self.repository.set_action_result(
-                action_record.id,
-                result.model_dump(mode="json"),
-            )
             if isinstance(action, RunTestsAction) and result.ok:
                 feedback_payload = result.data.get("feedback")
                 if isinstance(feedback_payload, dict):
+                    revision = self.repository.get_task(
+                        task_id
+                    ).workspace_revision
+                    feedback_payload = {
+                        **feedback_payload,
+                        "workspace_revision": revision,
+                    }
+                    result = result.model_copy(
+                        update={
+                            "data": {
+                                **result.data,
+                                "feedback": feedback_payload,
+                            }
+                        }
+                    )
                     latest_test = TestFeedback.model_validate(feedback_payload)
+            if isinstance(action, WriteFileAction) and result.ok:
+                self.repository.complete_write_action(
+                    action_record.id,
+                    result.model_dump(mode="json"),
+                )
+                latest_test = None
+            else:
+                self.repository.set_action_result(
+                    action_record.id,
+                    result.model_dump(mode="json"),
+                )
 
     def _build_context(
         self,
@@ -189,13 +232,21 @@ class AgentLoop:
         )
 
     def _latest_test_feedback(self, task_id: str) -> TestFeedback | None:
+        current_revision = self.repository.get_task(task_id).workspace_revision
         for record in reversed(self.repository.list_actions(task_id)):
+            if record.action_type == "write_file" and record.tool_result_json:
+                result = json.loads(record.tool_result_json)
+                if result.get("ok") is True:
+                    return None
             if record.action_type != "run_tests" or not record.tool_result_json:
                 continue
             result = json.loads(record.tool_result_json)
             feedback = result.get("data", {}).get("feedback")
             if isinstance(feedback, dict):
-                return TestFeedback.model_validate(feedback)
+                parsed = TestFeedback.model_validate(feedback)
+                if parsed.workspace_revision == current_revision:
+                    return parsed
+                return None
         return None
 
     def _succeed(self, task_id: str, summary: str) -> None:
@@ -249,9 +300,15 @@ def _context_action(record: Any) -> dict[str, Any]:
 def _audit_payload(raw_action: object) -> dict[str, Any]:
     if isinstance(raw_action, dict):
         try:
-            json.dumps(raw_action)
+            encoded = json.dumps(
+                raw_action,
+                ensure_ascii=False,
+                separators=(",", ":"),
+            ).encode("utf-8")
         except (TypeError, ValueError):
             return {"type": "invalid", "raw_type": type(raw_action).__name__}
+        if len(encoded) > MAX_ACTION_JSON_BYTES:
+            return {"type": "invalid", "error": "action_too_large"}
         return raw_action
     return {"type": "invalid", "raw_type": type(raw_action).__name__}
 
@@ -287,3 +344,19 @@ def _bounded_feedback(feedback: TestFeedback | None) -> TestFeedback | None:
             "raw_output": _bounded_text(feedback.raw_output),
         }
     )
+
+
+def _path_preimage(
+    workspace: Path,
+    normalized_path: str | None,
+) -> tuple[bool | None, str | None]:
+    if normalized_path is None:
+        return None, None
+    target = workspace / normalized_path
+    if not target.is_file():
+        return False, None
+    try:
+        content = target.read_bytes()
+    except OSError:
+        return True, None
+    return True, sha256(content).hexdigest()

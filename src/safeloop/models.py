@@ -2,18 +2,23 @@
 
 from datetime import datetime
 from enum import Enum
+import json
 from pathlib import PurePosixPath, PureWindowsPath
 from typing import Annotated, Any, Literal
 
 from pydantic import (
     AfterValidator,
     BaseModel,
+    BeforeValidator,
     ConfigDict,
     Field,
     StringConstraints,
     TypeAdapter,
     field_validator,
 )
+
+
+MAX_ACTION_JSON_BYTES = 1_100_000
 
 
 class StrictModel(BaseModel):
@@ -33,12 +38,14 @@ def _relative_path(value: str) -> str:
         or windows_path.is_absolute()
     ):
         raise ValueError("path must be relative")
+    if len(value.encode("utf-8")) > 1_024:
+        raise ValueError("path exceeds 1024 UTF-8 bytes")
     return value
 
 
 RelativePath = Annotated[
     str,
-    StringConstraints(min_length=1),
+    StringConstraints(min_length=1, max_length=1_024),
     AfterValidator(_relative_path),
 ]
 
@@ -52,6 +59,13 @@ class WriteFileAction(StrictModel):
     type: Literal["write_file"] = "write_file"
     path: RelativePath
     content: str
+
+    @field_validator("content")
+    @classmethod
+    def _validate_content_size(cls, content: str) -> str:
+        if len(content.encode("utf-8")) > 1_048_576:
+            raise ValueError("content exceeds 1 MiB")
+        return content
 
 
 class RunTestsAction(StrictModel):
@@ -69,8 +83,23 @@ class FinishAction(StrictModel):
     summary: str = Field(min_length=1, max_length=4_000)
 
 
+def _bounded_action_payload(payload: Any) -> Any:
+    try:
+        encoded = json.dumps(
+            payload,
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ).encode("utf-8")
+    except (TypeError, ValueError):
+        return payload
+    if len(encoded) > MAX_ACTION_JSON_BYTES:
+        raise ValueError("action JSON exceeds 1100000 UTF-8 bytes")
+    return payload
+
+
 Action = Annotated[
     ReadFileAction | WriteFileAction | RunTestsAction | FinishAction,
+    BeforeValidator(_bounded_action_payload),
     Field(discriminator="type"),
 ]
 
@@ -103,6 +132,14 @@ class ApprovalStatus(str, Enum):
     PENDING = "PENDING"
     APPROVED = "APPROVED"
     REJECTED = "REJECTED"
+    STALE = "STALE"
+
+
+class ActionExecutionState(str, Enum):
+    PENDING = "PENDING"
+    EXECUTING = "EXECUTING"
+    EXECUTED = "EXECUTED"
+    FAILED = "FAILED"
 
 
 class MemoryKind(str, Enum):
@@ -113,6 +150,7 @@ class MemoryKind(str, Enum):
 class GuardrailResult(StrictModel):
     decision: PolicyDecision
     reason: str
+    reasons: tuple[str, ...] = ()
     normalized_path: str | None = None
 
 
@@ -130,6 +168,7 @@ class TestFeedback(StrictModel):
     failed_count: int = 0
     failure_summary: str = ""
     raw_output: str = ""
+    workspace_revision: int = Field(default=0, ge=0)
 
 
 class TaskRecord(StrictModel):
@@ -140,6 +179,7 @@ class TaskRecord(StrictModel):
     status: TaskStatus
     step_count: int
     max_steps: int
+    workspace_revision: int = Field(default=0, ge=0)
     summary: str | None = None
     error: str | None = None
     created_at: datetime
@@ -154,8 +194,13 @@ class ActionRecord(StrictModel):
     payload_json: str
     guardrail_decision: PolicyDecision | None = None
     guardrail_reason: str | None = None
+    guardrail_reasons: tuple[str, ...] = ()
     tool_result_json: str | None = None
     created_at: datetime
+    decided_at: datetime | None = None
+    execution_state: ActionExecutionState = ActionExecutionState.PENDING
+    executed_at: datetime | None = None
+    feedback_at: datetime | None = None
 
 
 class ApprovalRecord(StrictModel):
@@ -164,6 +209,11 @@ class ApprovalRecord(StrictModel):
     action_id: str
     status: ApprovalStatus
     reason: str | None = None
+    risk_reasons: tuple[str, ...] = ()
+    normalized_path: str | None = None
+    preimage_exists: bool | None = None
+    preimage_sha256: str | None = None
+    human_reason: str | None = None
     decided_at: datetime | None = None
 
 

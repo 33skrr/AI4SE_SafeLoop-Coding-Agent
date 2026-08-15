@@ -18,6 +18,13 @@ def test_rejects_missing_workspace(service_factory, tmp_path: Path) -> None:
         service.create_task("another", tmp_path / "missing", "mock", 8)
 
 
+def test_local_mode_rejects_blank_workspace(service_factory, tmp_path: Path) -> None:
+    service, task_id = service_factory(tmp_path, [])
+    service.repository.update_task(task_id, status=TaskStatus.FAILED)
+    with pytest.raises(ValueError, match="workspace"):
+        service.create_task("another", "", "mock", 8)
+
+
 def test_public_demo_rejects_openai_and_arbitrary_workspace(
     service_factory,
     tmp_path: Path,
@@ -25,11 +32,34 @@ def test_public_demo_rejects_openai_and_arbitrary_workspace(
     service, task_id = service_factory(tmp_path, [], public_demo=True)
     service.repository.update_task(task_id, status=TaskStatus.FAILED)
     with pytest.raises(ValueError, match="Mock"):
-        service.create_task("another", tmp_path, "openai", 8)
+        service.create_task("another", None, "openai", 8)
     other = tmp_path.parent / "other-workspace"
     other.mkdir(exist_ok=True)
-    with pytest.raises(ValueError, match="public demo workspace"):
+    with pytest.raises(ValueError, match="does not accept workspace"):
         service.create_task("another", other, "mock", 8)
+
+
+def test_public_demo_uses_fresh_workspace_and_cleans_terminal_task(
+    service_factory,
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "tests").mkdir()
+    template_file = tmp_path / "tests" / "template.py"
+    template_file.write_text("value = 'template'\n", encoding="utf-8")
+    service, task_id = service_factory(tmp_path, [], public_demo=True)
+    task = service.get_task(task_id)
+    task_workspace = Path(task.workspace)
+
+    assert task_workspace != tmp_path
+    assert (task_workspace / "tests" / "template.py").read_text(
+        encoding="utf-8"
+    ) == "value = 'template'\n"
+
+    service.run_now(task_id)
+
+    assert service.get_task(task_id).status is TaskStatus.FAILED
+    assert not task_workspace.exists()
+    assert template_file.read_text(encoding="utf-8") == "value = 'template'\n"
 
 
 def test_background_start_runs_task_to_terminal_state(

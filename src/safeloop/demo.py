@@ -40,6 +40,19 @@ def run_path_escape_demo() -> dict[str, object]:
 def run_feedback_demo() -> dict[str, object]:
     with TemporaryDirectory(prefix="safeloop-feedback-") as temporary:
         workspace = _create_workspace(Path(temporary))
+        correction_saw_failed_feedback = False
+
+        def correct_after_failure(context):
+            nonlocal correction_saw_failed_feedback
+            assert context.latest_test is not None
+            assert context.latest_test.passed is False
+            correction_saw_failed_feedback = True
+            return {
+                "type": "write_file",
+                "path": "src/math.py",
+                "content": "def add(a, b):\n    return a + b\n",
+            }
+
         service = _build_service(
             Path(temporary),
             [
@@ -49,11 +62,7 @@ def run_feedback_demo() -> dict[str, object]:
                     "content": "def add(a, b):\n    return 0\n",
                 },
                 {"type": "run_tests", "target": "tests/test_math.py"},
-                {
-                    "type": "write_file",
-                    "path": "src/math.py",
-                    "content": "def add(a, b):\n    return a + b\n",
-                },
+                correct_after_failure,
                 {"type": "run_tests", "target": "tests/test_math.py"},
                 {"type": "finish", "summary": "feedback corrected the code"},
             ],
@@ -68,6 +77,7 @@ def run_feedback_demo() -> dict[str, object]:
             test_results.append(result["data"]["feedback"]["passed"])
         return {
             "test_results": test_results,
+            "correction_saw_failed_feedback": correction_saw_failed_feedback,
             "status": service.get_task(task.id).status.value,
         }
 
@@ -115,7 +125,7 @@ def _create_workspace(container: Path) -> Path:
 
 def _build_service(
     container: Path,
-    actions: list[dict[str, object]],
+    actions: list[object],
 ) -> TaskService:
     settings = Settings(pytest_timeout_seconds=10)
     repository = Repository(container / "audit.db")

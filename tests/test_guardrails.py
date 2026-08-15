@@ -47,6 +47,30 @@ def test_requires_approval_for_large_write(tmp_path: Path) -> None:
     assert result.reason == "large_write"
 
 
+def test_records_all_risk_reasons_for_large_test_write(tmp_path: Path) -> None:
+    (tmp_path / "tests").mkdir()
+    result = Guardrail(Settings(max_write_bytes_without_approval=4)).evaluate(
+        tmp_path,
+        WriteFileAction(path="tests/test_app.py", content="12345"),
+    )
+
+    assert result.decision is PolicyDecision.REQUIRE_APPROVAL
+    assert result.reasons == ("test_write", "large_write")
+
+
+def test_requires_approval_for_truncating_existing_file(tmp_path: Path) -> None:
+    target = tmp_path / "app.py"
+    target.write_text("keep me\n", encoding="utf-8")
+
+    result = Guardrail(Settings()).evaluate(
+        tmp_path,
+        WriteFileAction(path="app.py", content=""),
+    )
+
+    assert result.decision is PolicyDecision.REQUIRE_APPROVAL
+    assert result.reason == "destructive_truncate"
+
+
 @pytest.mark.parametrize(
     ("action", "reason"),
     [
@@ -92,6 +116,24 @@ def test_denies_symlink_escape(
     )
     assert result.decision is PolicyDecision.DENY
     assert result.reason == "path_escape"
+
+
+def test_denies_symlink_even_when_it_points_inside_workspace(tmp_path: Path) -> None:
+    target = tmp_path / "real"
+    target.mkdir()
+    link = tmp_path / "link"
+    try:
+        link.symlink_to(target, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlink creation is unavailable")
+
+    result = Guardrail(Settings()).evaluate(
+        tmp_path,
+        ReadFileAction(path="link/app.py"),
+    )
+
+    assert result.decision is PolicyDecision.DENY
+    assert result.reason == "symlink_path"
 
 
 @pytest.mark.parametrize("target", ["", "tests", "tests/test_app.py", "test_root.py"])

@@ -35,6 +35,8 @@ class Guardrail:
             return self._evaluate_test_target(root, action.target)
 
         path = action.path
+        if self._contains_symlink(root, path):
+            return self._deny("symlink_path", Path(path).as_posix())
         target = (root / path).resolve(strict=False)
         if not target.is_relative_to(root):
             return self._deny("path_escape")
@@ -50,13 +52,20 @@ class Guardrail:
 
         if not target.parent.is_dir():
             return self._deny("parent_missing", normalized)
+        if len(action.content.encode("utf-8")) > self.settings.max_write_bytes:
+            return self._deny("write_too_large", normalized)
+        risk_reasons: list[str] = []
         if self._is_test_path(normalized):
-            return self._require_approval("test_write", normalized)
+            risk_reasons.append("test_write")
         if (
             len(action.content.encode("utf-8"))
             > self.settings.max_write_bytes_without_approval
         ):
-            return self._require_approval("large_write", normalized)
+            risk_reasons.append("large_write")
+        if action.content == "" and target.is_file() and target.stat().st_size > 0:
+            risk_reasons.append("destructive_truncate")
+        if risk_reasons:
+            return self._require_approval(tuple(risk_reasons), normalized)
         return self._allow("source_write", normalized)
 
     def _evaluate_test_target(
@@ -67,6 +76,8 @@ class Guardrail:
         if not target_value:
             return self._allow("run_all_tests")
 
+        if self._contains_symlink(workspace, target_value):
+            return self._deny("symlink_path", Path(target_value).as_posix())
         target = (workspace / target_value).resolve(strict=False)
         if not target.is_relative_to(workspace):
             return self._deny("path_escape")
@@ -101,6 +112,15 @@ class Guardrail:
         return bool(parts) and parts[0].lower() == "tests"
 
     @staticmethod
+    def _contains_symlink(root: Path, relative_path: str) -> bool:
+        current = root
+        for part in Path(relative_path).parts:
+            current = current / part
+            if current.is_symlink():
+                return True
+        return False
+
+    @staticmethod
     def _allow(reason: str, path: str | None = None) -> GuardrailResult:
         return GuardrailResult(
             decision=PolicyDecision.ALLOW,
@@ -109,10 +129,11 @@ class Guardrail:
         )
 
     @staticmethod
-    def _require_approval(reason: str, path: str) -> GuardrailResult:
+    def _require_approval(reasons: tuple[str, ...], path: str) -> GuardrailResult:
         return GuardrailResult(
             decision=PolicyDecision.REQUIRE_APPROVAL,
-            reason=reason,
+            reason=reasons[0],
+            reasons=reasons,
             normalized_path=path,
         )
 

@@ -4,9 +4,9 @@
 
 作用最大的是 `brainstorming`、`writing-plans`、`test-driven-development`、`systematic-debugging`、`subagent-driven-development` 和 `verification-before-completion`。
 
-`brainstorming` 最有价值的结果不是文档格式，而是四次范围决策：只支持 Python、普通源码自动写入但危险动作审批、MockLLM 与真实模型共用接口、WebUI 只做操作台。这些决定把一个容易膨胀成“通用 AI IDE”的题目压缩成可以测试的 Harness。`writing-plans` 把系统拆成协议、护栏、工具、持久化、循环、审批、凭据、WebUI 和分发等可独立验证的增量。TDD 与系统化调试则把“应该安全”变成了具体失败样例。最后，`verification-before-completion` 迫使项目区分“本地 94 passed”与“GitLab、Docker、公开 URL 尚未验证”，避免把配置存在误写成外部交付成功。
+`brainstorming` 最有价值的结果不是文档格式，而是四次范围决策：只支持 Python、普通源码自动写入但危险动作审批、MockLLM 与真实模型共用接口、WebUI 只做操作台。这些决定把一个容易膨胀成“通用 AI IDE”的题目压缩成可以测试的 Harness。`writing-plans` 把系统拆成协议、护栏、工具、持久化、循环、审批、凭据、WebUI 和分发等可独立验证的增量。TDD 与系统化调试则把“应该安全”变成了具体失败样例。最后，`verification-before-completion` 迫使项目区分“本地 126 passed”与“GitLab、Docker、公开 URL 尚未验证”，避免把配置存在误写成外部交付成功。
 
-`using-superpowers`、`using-git-worktrees` 和 `finishing-a-development-branch` 在这个单人、单仓库、短截止项目中有一部分形式大于实质。它们提供了纪律和隔离，但技能声明、工作树确认、交接格式本身不直接提高产品质量。完整 `brainstorming` 流程也偏重：课程已经给出明确交付清单时，逐节再次请求确认会消耗时间。我的判断不是删掉这些技能，而是把仪式压缩到能改变工程决策的部分。
+`using-superpowers`、`using-git-worktrees` 和 `finishing-a-development-branch` 在这个单人、单仓库、短截止项目中有一部分形式大于实质。它们提供了纪律和隔离，但技能声明、工作树确认、交接格式本身不直接提高产品质量。完整 `brainstorming` 流程也偏重：课程已经给出明确交付清单时，逐节再次请求确认会消耗时间。我的判断不是删掉这些技能，而是把仪式压缩到能改变工程决策的部分。最终 `126 passed, 3 skipped` 的证据来自具体回归和验证命令，而不是技能被调用这一事实。
 
 ## 2. TDD 在 AI 协作下是阻碍还是放大器
 
@@ -24,7 +24,7 @@ TDD 也可能成为阻碍。固定动作队列的测试名声称“反馈改变�
 
 高质量 SPEC 决定“什么不能发生”，高质量 PLAN 决定“用哪条失败测试证明它不能发生”。只有功能描述而没有攻击者模型时，subagent 会自然选择最短实现，并把未写明的边界当作非需求。
 
-具体案例是本地凭据路由。原规约只写“本地模式管理凭据，公开模式禁用凭据端点”，没有说明“本地”必须依据 TCP peer 地址，而不能依据客户端可伪造的 `Host` header，也没有说明浏览器缺少 `Origin` 时必须使用 `Referer` 继续做同源校验。负责 WebUI 的 subagent 因而实现了表面符合规约的检查，却留下了可伪造边界。后续聚焦审查发现问题，回归测试和 `c24f61e` 才补齐。偏离不是 subagent 随机犯错，而是 SPEC 没把安全语义写成可验收条件。
+具体案例是本地凭据路由。原规约只写“本地模式管理凭据，公开模式禁用凭据端点”，没有说明“本地”必须同时依据 TCP peer 地址和回环 Host，不能只依据客户端可伪造的 `Host` header，也没有说明浏览器缺少 `Origin` 时必须使用 `Referer` 继续做同源校验。负责 WebUI 的 subagent 因而实现了表面符合规约的检查，却先后留下远程 peer 伪装 localhost 和 DNS rebinding 两种可伪造边界。后续聚焦审查与 Task 13 分别写出失败回归后才补齐。偏离不是 subagent 随机犯错，而是 SPEC 没把安全语义写成可验收条件。
 
 本次真正的冷启动审查又发现更深的同类问题：原规约把参数数组和 `shell=False` 写成 pytest 的安全对策，却没有声明被测试 Python 代码仍能访问宿主机；还允许旧的通过结果在后续写入后授权 `finish`。这说明计划越精确，AI 越稳定；计划含糊时，AI 会稳定地实现错误假设。
 

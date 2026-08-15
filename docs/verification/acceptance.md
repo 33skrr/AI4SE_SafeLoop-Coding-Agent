@@ -1,6 +1,6 @@
 # SafeLoop Acceptance Evidence
 
-Date: 2026-08-14
+Date: 2026-08-15
 OS: Microsoft Windows NT 10.0.26200.0 (AMD64)
 Python: 3.12.13
 Branch: `codex/safeloop-final`
@@ -10,11 +10,15 @@ Branch: `codex/safeloop-final`
 | Command | Exit | Evidence |
 | --- | ---: | --- |
 | `python -m pip install -e ".[test]"` | 0 | Editable installation completed. |
-| `python -m pytest -q -p no:cacheprovider --basetemp .test-tmp\acceptance-full` | 0 | `94 passed, 1 skipped` in 14.09s. |
-| focused credentials/WebUI tests | 0 | `14 passed` in 3.08s. |
-| `python -m safeloop.demo` | 0 | `DENY/path_escape`; feedback `[false, true]` and `SUCCEEDED`; approval `false -> true`. |
-| credential grep from `PLAN.md` | 0 | `NO_MATCHES`. |
-| `GET http://127.0.0.1:8000/` after final restart | 0 | HTTP `200`. |
+| `.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider --basetemp .safeloop-pytest-tmp\commit-final` | 0 | `126 passed, 3 skipped` in 21.32s. |
+| focused boundary/feedback suite | 0 | `61 passed, 3 skipped` in 10.26s. |
+| focused persistence/approval suite | 0 | `20 passed` in 3.60s. |
+| focused credentials/WebUI/service suite | 0 | `25 passed` in 7.18s. |
+| `.venv\Scripts\python.exe -m safeloop.demo` | 0 | `DENY/path_escape`; feedback `[false, true]`, correction observed failed feedback, status `SUCCEEDED`; approval `false -> true`. |
+| strict current-tree credential-pattern scan | 0 | `WORKTREE_MATCH_FILES=0`. |
+| strict reachable-history credential-pattern scan | 0 | `HISTORY_MATCH_FILE_REVISIONS=0`. |
+| runtime credential-variable presence check | 0 | `OPENAI_API_KEY=UNSET`; `SAFELOOP_OPENAI_SECRET_FILE=UNSET`. |
+| `git diff --check` after evidence update | 0 | No whitespace errors. |
 
 The Windows default pytest temp location was inaccessible in this environment.
 `PytestRunner` now disables the cache plugin and uses
@@ -23,7 +27,11 @@ workspace-owned `--basetemp` shown above.
 
 ## Package Evidence
 
-`pip wheel . --no-deps --wheel-dir .test-tmp\wheel` completed with exit 0.
+The network-isolated build attempt could not download its temporary
+`setuptools` dependency. Re-running with the bundled local Python,
+`setuptools 83.0.0`, and `--no-build-isolation` completed with exit 0. It
+produced `safeloop-0.1.0-py3-none-any.whl` with SHA-256
+`2bc6d624f4368a2b18784c5243e79ec50cb7956fd275c3a2092ed5810d347e51`.
 The wheel contains all three Jinja templates and `safeloop/static/styles.css`.
 
 ## WebUI Evidence
@@ -38,12 +46,12 @@ uses an internal horizontal scroll region.
 The required cold-start reviewer completed in isolated task
 `01a000d7-d97c-7e60-bbdd-44c611cc17dd`, reading only `SPEC.md` and `PLAN.md`.
 It returned 14 confirmed specification gaps; exact findings and the
-before/after changes are recorded in `SPEC_PROCESS.md`. The resulting
-implementation and external-release work is tracked as Task 13 in `PLAN.md`
-and is not claimed complete by this local evidence.
+before/after changes are recorded in `SPEC_PROCESS.md`. Task 13 local
+remediation received a second independent code review and focused regressions.
 
 ## Unavailable External Checks
 
 - Docker image build/run was not executed because Docker is not installed.
-- GitLab CI was not triggered locally.
+- No NJU GitLab remote is configured; only the GitHub `origin` exists, so the
+  required GitLab pipeline was not triggered.
 - No public URL or remote deployment was exercised.

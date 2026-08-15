@@ -3,6 +3,7 @@
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from hashlib import sha256
 import json
 from pathlib import Path
 import re
@@ -11,6 +12,7 @@ from typing import Any, Literal
 from uuid import uuid4
 
 from safeloop.models import (
+    ActionExecutionState,
     ActionRecord,
     ApprovalRecord,
     ApprovalStatus,
@@ -54,6 +56,7 @@ class Repository:
                     status TEXT NOT NULL,
                     step_count INTEGER NOT NULL,
                     max_steps INTEGER NOT NULL,
+                    workspace_revision INTEGER NOT NULL DEFAULT 0,
                     summary TEXT,
                     error TEXT,
                     created_at TEXT NOT NULL,
@@ -68,8 +71,13 @@ class Repository:
                     payload_json TEXT NOT NULL,
                     guardrail_decision TEXT,
                     guardrail_reason TEXT,
+                    guardrail_reasons_json TEXT,
                     tool_result_json TEXT,
                     created_at TEXT NOT NULL,
+                    decided_at TEXT,
+                    execution_state TEXT NOT NULL DEFAULT 'PENDING',
+                    executed_at TEXT,
+                    feedback_at TEXT,
                     UNIQUE(task_id, step_no)
                 );
 
@@ -93,6 +101,37 @@ class Repository:
                 );
                 """
             )
+            _ensure_column(connection, "approvals", "risk_reasons_json", "TEXT")
+            _ensure_column(connection, "approvals", "normalized_path", "TEXT")
+            _ensure_column(connection, "approvals", "preimage_exists", "INTEGER")
+            _ensure_column(connection, "approvals", "preimage_sha256", "TEXT")
+            _ensure_column(connection, "approvals", "human_reason", "TEXT")
+            _ensure_column(connection, "actions", "decided_at", "TEXT")
+            _ensure_column(
+                connection,
+                "actions",
+                "execution_state",
+                "TEXT NOT NULL DEFAULT 'PENDING'",
+            )
+            _ensure_column(connection, "actions", "executed_at", "TEXT")
+            _ensure_column(connection, "actions", "feedback_at", "TEXT")
+            _ensure_column(
+                connection,
+                "tasks",
+                "workspace_revision",
+                "INTEGER NOT NULL DEFAULT 0",
+            )
+            _ensure_column(connection, "actions", "guardrail_reasons_json", "TEXT")
+            connection.execute(
+                """
+                UPDATE actions
+                SET execution_state = CASE
+                    WHEN tool_result_json IS NULL THEN execution_state
+                    WHEN json_extract(tool_result_json, '$.ok') = 1 THEN 'EXECUTED'
+                    ELSE 'FAILED'
+                END
+                """
+            )
 
     def create_task(
         self,
@@ -104,6 +143,48 @@ class Repository:
         task_id = str(uuid4())
         timestamp = _now_text()
         with self._connect() as connection:
+            connection.execute(
+                """
+                INSERT INTO tasks (
+                    id, goal, workspace, provider, status, step_count,
+                    max_steps, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)
+                """,
+                (
+                    task_id,
+                    goal,
+                    workspace,
+                    provider,
+                    TaskStatus.PENDING.value,
+                    max_steps,
+                    timestamp,
+                    timestamp,
+                ),
+            )
+        return self.get_task(task_id)
+
+    def create_task_if_idle(
+        self,
+        goal: str,
+        workspace: str,
+        provider: Literal["mock", "openai"],
+        max_steps: int,
+    ) -> TaskRecord:
+        task_id = str(uuid4())
+        timestamp = _now_text()
+        active = (
+            TaskStatus.PENDING.value,
+            TaskStatus.RUNNING.value,
+            TaskStatus.WAITING_APPROVAL.value,
+        )
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                "SELECT id FROM tasks WHERE status IN (?, ?, ?) LIMIT 1",
+                active,
+            ).fetchone()
+            if row is not None:
+                raise RuntimeError("an active task already exists")
             connection.execute(
                 """
                 INSERT INTO tasks (
@@ -188,7 +269,55 @@ class Repository:
     def interrupt_unfinished_tasks(self) -> int:
         timestamp = _now_text()
         with self._connect() as connection:
-            cursor = connection.execute(
+            inflight = connection.execute(
+                """
+                SELECT actions.id, actions.action_type, actions.payload_json,
+                       actions.task_id, tasks.workspace
+                FROM actions
+                JOIN tasks ON tasks.id = actions.task_id
+                WHERE actions.execution_state = ?
+                """,
+                (ActionExecutionState.EXECUTING.value,),
+            ).fetchall()
+            for row in inflight:
+                state, result, advance_revision = _reconcile_inflight_action(row)
+                connection.execute(
+                    """
+                    UPDATE actions
+                    SET execution_state = ?, tool_result_json = ?, executed_at = ?
+                    WHERE id = ?
+                    """,
+                    (state.value, _json(result), timestamp, row["id"]),
+                )
+                if advance_revision:
+                    connection.execute(
+                        """
+                        UPDATE tasks
+                        SET workspace_revision = workspace_revision + 1,
+                            updated_at = ?
+                        WHERE id = ?
+                        """,
+                        (timestamp, row["task_id"]),
+                    )
+            connection.execute(
+                """
+                UPDATE approvals
+                SET status = ?, reason = ?, human_reason = ?, decided_at = ?
+                WHERE status = ? AND task_id IN (
+                    SELECT id FROM tasks WHERE status IN (?, ?)
+                )
+                """,
+                (
+                    ApprovalStatus.STALE.value,
+                    "service_restarted",
+                    "service_restarted",
+                    timestamp,
+                    ApprovalStatus.PENDING.value,
+                    TaskStatus.RUNNING.value,
+                    TaskStatus.WAITING_APPROVAL.value,
+                ),
+            )
+            task_cursor = connection.execute(
                 """
                 UPDATE tasks
                 SET status = ?, error = ?, updated_at = ?
@@ -202,7 +331,7 @@ class Repository:
                     TaskStatus.WAITING_APPROVAL.value,
                 ),
             )
-            return cursor.rowcount
+            return task_cursor.rowcount
 
     def record_action(
         self,
@@ -268,18 +397,46 @@ class Repository:
         action_id: str,
         decision: PolicyDecision,
         reason: str,
+        *,
+        reasons: tuple[str, ...] | None = None,
     ) -> ActionRecord:
+        all_reasons = reasons or (reason,)
         with self._connect() as connection:
             cursor = connection.execute(
                 """
                 UPDATE actions
-                SET guardrail_decision = ?, guardrail_reason = ?
+                SET guardrail_decision = ?, guardrail_reason = ?,
+                    guardrail_reasons_json = ?, decided_at = ?
                 WHERE id = ?
                 """,
-                (decision.value, reason, action_id),
+                (
+                    decision.value,
+                    reason,
+                    _json(list(all_reasons)),
+                    _now_text(),
+                    action_id,
+                ),
             )
             if cursor.rowcount != 1:
                 raise KeyError(action_id)
+        return self.get_action(action_id)
+
+    def mark_action_executing(self, action_id: str) -> ActionRecord:
+        with self._connect() as connection:
+            cursor = connection.execute(
+                """
+                UPDATE actions
+                SET execution_state = ?
+                WHERE id = ? AND execution_state = ?
+                """,
+                (
+                    ActionExecutionState.EXECUTING.value,
+                    action_id,
+                    ActionExecutionState.PENDING.value,
+                ),
+            )
+            if cursor.rowcount != 1:
+                raise ValueError("action is missing or not pending execution")
         return self.get_action(action_id)
 
     def set_action_result(
@@ -287,13 +444,69 @@ class Repository:
         action_id: str,
         result: dict[str, Any],
     ) -> ActionRecord:
+        timestamp = _now_text()
+        state = (
+            ActionExecutionState.EXECUTED
+            if result.get("ok") is True
+            else ActionExecutionState.FAILED
+        )
+        data = result.get("data")
+        feedback_at = (
+            timestamp
+            if isinstance(data, dict) and isinstance(data.get("feedback"), dict)
+            else None
+        )
         with self._connect() as connection:
             cursor = connection.execute(
-                "UPDATE actions SET tool_result_json = ? WHERE id = ?",
-                (_json(result), action_id),
+                """
+                UPDATE actions
+                SET tool_result_json = ?, execution_state = ?, executed_at = ?,
+                    feedback_at = COALESCE(?, feedback_at)
+                WHERE id = ?
+                """,
+                (_json(result), state.value, timestamp, feedback_at, action_id),
             )
             if cursor.rowcount != 1:
                 raise KeyError(action_id)
+        return self.get_action(action_id)
+
+    def complete_write_action(
+        self,
+        action_id: str,
+        result: dict[str, Any],
+    ) -> ActionRecord:
+        timestamp = _now_text()
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT task_id FROM actions WHERE id = ?",
+                (action_id,),
+            ).fetchone()
+            if row is None:
+                raise KeyError(action_id)
+            cursor = connection.execute(
+                """
+                UPDATE actions
+                SET tool_result_json = ?, execution_state = ?, executed_at = ?
+                WHERE id = ? AND execution_state = ?
+                """,
+                (
+                    _json(result),
+                    ActionExecutionState.EXECUTED.value,
+                    timestamp,
+                    action_id,
+                    ActionExecutionState.EXECUTING.value,
+                ),
+            )
+            if cursor.rowcount != 1:
+                raise ValueError("write action is not executing")
+            connection.execute(
+                """
+                UPDATE tasks
+                SET workspace_revision = workspace_revision + 1, updated_at = ?
+                WHERE id = ?
+                """,
+                (timestamp, row["task_id"]),
+            )
         return self.get_action(action_id)
 
     def create_approval(
@@ -301,14 +514,21 @@ class Repository:
         task_id: str,
         action_id: str,
         reason: str,
+        *,
+        risk_reasons: tuple[str, ...] | None = None,
+        normalized_path: str | None = None,
+        preimage_exists: bool | None = None,
+        preimage_sha256: str | None = None,
     ) -> ApprovalRecord:
         approval_id = str(uuid4())
         with self._connect() as connection:
             connection.execute(
                 """
                 INSERT INTO approvals (
-                    id, task_id, action_id, status, reason, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?)
+                    id, task_id, action_id, status, reason, created_at,
+                    risk_reasons_json, normalized_path, preimage_exists,
+                    preimage_sha256
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     approval_id,
@@ -317,6 +537,10 @@ class Repository:
                     ApprovalStatus.PENDING.value,
                     reason,
                     _now_text(),
+                    _json(list(risk_reasons or (reason,))),
+                    normalized_path,
+                    None if preimage_exists is None else int(preimage_exists),
+                    preimage_sha256,
                 ),
             )
         return self.get_approval(approval_id)
@@ -356,11 +580,12 @@ class Repository:
             cursor = connection.execute(
                 """
                 UPDATE approvals
-                SET status = ?, reason = ?, decided_at = ?
+                SET status = ?, reason = ?, human_reason = ?, decided_at = ?
                 WHERE id = ? AND status = ?
                 """,
                 (
                     status.value,
+                    reason,
                     reason,
                     _now_text(),
                     approval_id,
@@ -369,6 +594,82 @@ class Repository:
             )
             if cursor.rowcount != 1:
                 raise ValueError("approval is missing or already decided")
+        return self.get_approval(approval_id)
+
+    def claim_approval_for_execution(
+        self,
+        approval_id: str,
+        action_id: str,
+        reason: str,
+    ) -> ApprovalRecord:
+        timestamp = _now_text()
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                """
+                SELECT approvals.task_id
+                FROM approvals
+                JOIN tasks ON tasks.id = approvals.task_id
+                WHERE approvals.id = ?
+                  AND approvals.action_id = ?
+                  AND approvals.status = ?
+                  AND tasks.status = ?
+                """,
+                (
+                    approval_id,
+                    action_id,
+                    ApprovalStatus.PENDING.value,
+                    TaskStatus.WAITING_APPROVAL.value,
+                ),
+            ).fetchone()
+            if row is None:
+                raise ValueError(
+                    "approval is missing, already decided, or task is not waiting"
+                )
+            action_cursor = connection.execute(
+                """
+                UPDATE actions
+                SET execution_state = ?
+                WHERE id = ? AND task_id = ? AND execution_state = ?
+                """,
+                (
+                    ActionExecutionState.EXECUTING.value,
+                    action_id,
+                    row["task_id"],
+                    ActionExecutionState.PENDING.value,
+                ),
+            )
+            if action_cursor.rowcount != 1:
+                raise ValueError("approval action is not pending execution")
+            connection.execute(
+                """
+                UPDATE approvals
+                SET status = ?, reason = ?, human_reason = ?, decided_at = ?
+                WHERE id = ?
+                """,
+                (
+                    ApprovalStatus.APPROVED.value,
+                    reason,
+                    reason,
+                    timestamp,
+                    approval_id,
+                ),
+            )
+            task_cursor = connection.execute(
+                """
+                UPDATE tasks
+                SET status = ?, error = NULL, updated_at = ?
+                WHERE id = ? AND status = ?
+                """,
+                (
+                    TaskStatus.RUNNING.value,
+                    timestamp,
+                    row["task_id"],
+                    TaskStatus.WAITING_APPROVAL.value,
+                ),
+            )
+            if task_cursor.rowcount != 1:
+                raise ValueError("task is not waiting for approval")
         return self.get_approval(approval_id)
 
     def add_memory(
@@ -442,12 +743,27 @@ def _task_from_row(row: sqlite3.Row) -> TaskRecord:
 
 
 def _action_from_row(row: sqlite3.Row) -> ActionRecord:
-    return ActionRecord(**dict(row))
+    data = dict(row)
+    reasons_json = data.pop("guardrail_reasons_json", None)
+    data["guardrail_reasons"] = (
+        tuple(json.loads(reasons_json))
+        if reasons_json
+        else (data["guardrail_reason"],) if data.get("guardrail_reason") else ()
+    )
+    return ActionRecord(**data)
 
 
 def _approval_from_row(row: sqlite3.Row) -> ApprovalRecord:
     data = dict(row)
     data.pop("created_at", None)
+    risk_reasons_json = data.pop("risk_reasons_json", None)
+    data["risk_reasons"] = (
+        tuple(json.loads(risk_reasons_json))
+        if risk_reasons_json
+        else (data["reason"],) if data.get("reason") else ()
+    )
+    if data.get("preimage_exists") is not None:
+        data["preimage_exists"] = bool(data["preimage_exists"])
     return ApprovalRecord(**data)
 
 
@@ -469,3 +785,84 @@ def _json(value: Any) -> str:
 
 def _now_text() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def _reconcile_inflight_action(
+    row: sqlite3.Row,
+) -> tuple[ActionExecutionState, dict[str, Any], bool]:
+    try:
+        payload = json.loads(row["payload_json"])
+    except (TypeError, json.JSONDecodeError):
+        payload = None
+    if row["action_type"] != "write_file" or not isinstance(payload, dict):
+        return _recovery_mismatch(None, None, "action cannot be reconciled")
+
+    path = payload.get("path")
+    content = payload.get("content")
+    if not isinstance(path, str) or not isinstance(content, str):
+        return _recovery_mismatch(None, None, "write intent is invalid")
+
+    workspace = Path(row["workspace"]).resolve(strict=False)
+    supplied = Path(path)
+    target = (workspace / supplied).resolve(strict=False)
+    if supplied.is_absolute() or not target.is_relative_to(workspace):
+        return _recovery_mismatch(None, None, "write target is outside workspace")
+    current = workspace
+    for component in supplied.parts:
+        current = current / component
+        if current.is_symlink():
+            return _recovery_mismatch(None, None, "write target contains a symlink")
+
+    intended = sha256(content.encode("utf-8")).hexdigest()
+    try:
+        observed = sha256(target.read_bytes()).hexdigest()
+    except OSError:
+        observed = None
+    if observed != intended:
+        return _recovery_mismatch(intended, observed, "observed file differs")
+    return (
+        ActionExecutionState.EXECUTED,
+        {
+            "ok": True,
+            "data": {
+                "bytes_written": len(content.encode("utf-8")),
+                "sha256": intended,
+                "recovered_after_restart": True,
+            },
+        },
+        True,
+    )
+
+
+def _recovery_mismatch(
+    intended: str | None,
+    observed: str | None,
+    message: str,
+) -> tuple[ActionExecutionState, dict[str, Any], bool]:
+    return (
+        ActionExecutionState.FAILED,
+        {
+            "ok": False,
+            "data": {
+                "intended_sha256": intended,
+                "observed_sha256": observed,
+            },
+            "error_code": "execution_recovery_mismatch",
+            "message": message,
+        },
+        False,
+    )
+
+
+def _ensure_column(
+    connection: sqlite3.Connection,
+    table: str,
+    column: str,
+    declaration: str,
+) -> None:
+    columns = {
+        row["name"]
+        for row in connection.execute(f"PRAGMA table_info({table})").fetchall()
+    }
+    if column not in columns:
+        connection.execute(f"ALTER TABLE {table} ADD COLUMN {column} {declaration}")

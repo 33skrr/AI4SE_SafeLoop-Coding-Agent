@@ -156,3 +156,37 @@ identity, exact findings, and resulting amendments are recorded below.
 - **Before:** 固定 Mock 队列可以绕过“反馈改变动作”的实质。**After:** 条件式 Mock 必须观察失败反馈才产生修复动作。
 
 这次审查发生在初版实现之后，因此修订规约不等于实现已经满足新要求。Task 13 是显式待办；在其测试、源码和外部证据完成前，不得把这些新条款记为已验收。
+
+## 12. Task 13 remediation record (2026-08-15)
+
+Task 13 followed explicit TDD cycles. Boundary tests first failed for the
+write-limit invariant, blank local workspace, public approval path redaction,
+persisted workspace revisions, oversized raw action auditing, recovery
+reconciliation, complete approval reasons, feedback-dependent demonstration,
+and DNS-rebinding Host validation. The implementation was changed only after
+the expected failures were observed.
+
+An independent implementation review then checked the uncommitted Task 13
+diff against the amended SPEC and PLAN. Confirmed findings were: missing
+workspace/test revisions, blanket failure of all `EXECUTING` actions on
+restart, oversized raw payload persistence before validation, incomplete
+multi-reason audit/UI presentation, blank-workspace fallback, public approval
+path leakage, symlink acceptance inside the workspace, and the cross-field
+write-limit gap. Each confirmed item received a focused regression. The
+existing approval compare-and-set implementation passed a newly added
+two-repository concurrency test without source changes.
+
+The follow-up review found two remaining approval lifecycle gaps: a denied
+revalidation left its approval `PENDING`, and approval/task/action transitions
+were not claimed in one transaction. New regressions now require stale
+terminal approvals on denial/restart and atomically transition
+`PENDING + WAITING_APPROVAL + PENDING` to
+`APPROVED + RUNNING + EXECUTING` before any file side effect.
+
+Fresh local evidence after remediation is `126 passed, 3 skipped`. The skips
+are Windows hosts where symlink creation is unavailable. The demo proves the
+correction callback observed failed pytest feedback. The wheel contains all
+templates and static CSS. Strict credential-pattern scans found zero matching
+current files and zero matching file revisions across reachable Git history.
+Docker, NJU GitLab CI, and a public deployment remain external incomplete
+items and are not inferred from local success.

@@ -36,8 +36,10 @@ and start a task. Mock mode needs no network or API key.
 
 In local mode, set or replace the key through the operator console. SafeLoop
 stores it through the operating-system keyring and its status endpoint returns
-only whether a key exists and its source. Configure the model identifier with
-`OPENAI_MODEL`, for example:
+only whether a key exists, its effective source, and whether that source is
+read-only. Secret files and environment variables are read-only inputs; UI
+set/clear operations modify only the keyring. Configure the model identifier
+with `OPENAI_MODEL`, for example:
 
 ```powershell
 $env:OPENAI_MODEL="gpt-5-mini"
@@ -89,10 +91,12 @@ docker build -t safeloop:local .
 docker run --rm -p 8000:8000 safeloop:local
 ```
 
-The image runs as a non-root user. Public mode fixes the provider to Mock,
-uses only `/tmp/safeloop/demo-workspace`, rejects arbitrary workspace paths,
-and does not expose credential routes. Its runtime data disappears with the
-container.
+The image runs as a non-root user. Public mode fixes the provider to Mock and
+uses `/tmp/safeloop/demo-workspace` only as a pristine template. Each task gets
+a fresh server-generated copy under a private runtime directory; requests
+cannot submit workspace paths, the index does not expose another active task,
+and terminal task copies are removed. Credential routes are absent. Runtime
+data disappears with the container.
 
 For a private local deployment, bind the listener to loopback, mount the
 workspace, and mount the key read-only:
@@ -112,18 +116,28 @@ untrusted network.
 
 ## Public and Private Modes
 
-Public demo mode is intentionally fixed to Mock and one generated workspace;
-credential endpoints are absent. Private mode accepts an operator-selected
-existing workspace and can use Mock or OpenAI. Local credential and state
-changes require a loopback peer, and browser state changes must match the
-request origin.
+Public demo mode is intentionally fixed to Mock and isolated task copies;
+credential endpoints are absent and API responses redact server paths. Private
+mode accepts an operator-selected existing workspace and can use Mock or
+OpenAI. Local credential and state changes require both a loopback peer and a
+loopback/localhost Host, preventing an attacker domain from passing the check
+through DNS rebinding. Browser state changes must match the request Origin or
+Referer when either header is present.
 
 ## Threat Model
 
 The model output is untrusted. SafeLoop rejects unknown actions, absolute or
 escaping paths, symlink escapes, sensitive files, unsupported extensions, and
-unapproved risky writes. Pytest is launched as an argument array with no shell,
+unapproved risky writes. Inputs have hard byte limits, successful writes
+invalidate older passing-test evidence, and approved files are rechecked
+against their preapproval hash. File writes use a same-directory temporary file
+and atomic replacement. Pytest is launched as an argument array with no shell,
 a timeout, bounded output, disabled cache, and a workspace-owned temp path.
-SQLite records decisions and results for later inspection. SafeLoop does not
-sandbox Python tests from the host operating system; run untrusted repositories
-inside an appropriately isolated container or virtual machine.
+SQLite records decision, execution, feedback, and recovery timestamps. Each
+successful write advances a persisted workspace revision; pytest evidence is
+valid only for the matching revision. On restart, an in-flight write is never
+replayed: SafeLoop compares the intended SHA-256 with the observed file and
+records either a reconciled execution or an explicit mismatch. SafeLoop does
+not sandbox Python tests from the host operating system; run
+untrusted repositories inside an appropriately isolated container or virtual
+machine.
