@@ -19,6 +19,8 @@ Branch: `codex/safeloop-final`
 | strict reachable-history credential-pattern scan | 0 | `HISTORY_MATCH_FILE_REVISIONS=0`. |
 | runtime credential-variable presence check | 0 | `OPENAI_API_KEY=UNSET`; `SAFELOOP_OPENAI_SECRET_FILE=UNSET`. |
 | `git diff --check` after evidence update | 0 | No whitespace errors. |
+| `GET http://127.0.0.1:8000/` on commit `8c436c9` | 0 | HTTP `200`; page contains `SafeLoop`. |
+| local `POST /api/tasks` Mock smoke | 0 | Task `3fc9b769-ee76-4e19-b8d3-90f0fcda6b21` reached `SUCCEEDED` with 2 actions, fresh passing pytest evidence, and summary `Mock task completed`. |
 
 The Windows default pytest temp location was inaccessible in this environment.
 `PytestRunner` now disables the cache plugin and uses
@@ -40,6 +42,11 @@ The in-app browser created a real Mock task. It reached `SUCCEEDED` and showed
 pytest feedback, the action timeline, guardrail decision, and final summary.
 Desktop and `390x844` mobile layouts were inspected; the mobile audit table
 uses an internal horizontal scroll region.
+
+After the Task 13 remediation commit, a second API-level smoke test exercised
+the running console at `127.0.0.1:8000`. The production service created a Mock
+task against the repository workspace, ran pytest, persisted two actions, and
+returned fresh passing test evidence before accepting `finish`.
 
 ## Specification Review Evidence
 
